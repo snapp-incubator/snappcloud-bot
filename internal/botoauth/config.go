@@ -78,16 +78,16 @@ func (o Outgoing) Validate() error {
 		return errors.New("invalid Pardis OAuth resource, HTTPS callback or absolute storage directory")
 	}
 	if o.Endpoint != "" && !internalMCPURL(o.Endpoint) {
-		return errors.New("Pardis endpoint may use only the co-located mcp Compose service at /mcp")
+		return errors.New("pardis endpoint may use only the co-located mcp Compose service at /mcp")
 	}
 	if o.MetadataURL != "" && !httpsURL(o.MetadataURL) {
-		return errors.New("Pardis OAuth metadataURL must be HTTPS")
+		return errors.New("pardis OAuth metadataURL must be HTTPS")
 	}
 	if o.MetadataURL != "" && metadataOrigin(o.MetadataURL, o.Resource) {
-		return errors.New("Pardis OAuth metadataURL and resource must share one HTTPS origin")
+		return errors.New("pardis OAuth metadataURL and resource must share one HTTPS origin")
 	}
 	if o.CAFile != "" && !filepath.IsAbs(o.CAFile) {
-		return errors.New("Pardis OAuth caFile must be absolute")
+		return errors.New("pardis OAuth caFile must be absolute")
 	}
 	return nil
 }

@@ -4,9 +4,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,7 +28,7 @@ type tokenStore struct {
 
 func openTokenStore(dir, encoded string) (*tokenStore, error) {
 	if !filepath.IsAbs(dir) {
-		return nil, errors.New("Pardis OAuth storage must use an absolute path")
+		return nil, errors.New("pardis OAuth storage must use an absolute path")
 	}
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || len(raw) != 32 {
@@ -48,12 +46,6 @@ func openTokenStore(dir, encoded string) (*tokenStore, error) {
 		return nil, err
 	}
 	return &tokenStore{dir: dir, aead: aead}, nil
-}
-
-func hashUser(user string) [32]byte { return sha256.Sum256([]byte(user)) }
-func userFile(user string) string {
-	hash := hashUser(user)
-	return hex.EncodeToString(hash[:])
 }
 
 func (s *tokenStore) path(key string) string { return filepath.Join(s.dir, key) }
