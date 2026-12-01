@@ -2,18 +2,17 @@ package botoauth
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -21,221 +20,334 @@ import (
 	"golang.org/x/oauth2"
 )
 
-var ErrUnlinked = errors.New("pardis account needs linking")
+var (
+	ErrUnlinked  = errors.New("pardis account needs linking")
+	ErrTemporary = errors.New("pardis temporarily unavailable")
+)
 
 type pending struct {
 	User, Email, Verifier string
 	Expires               time.Time
 }
+
 type Links struct {
 	pendingMu sync.Mutex
 	accounts  [64]sync.Mutex
 	pending   map[string]pending
 	cfg       Outgoing
-	oauth     oauth2.Config
-	cipher    cipher.AEAD
+	oauth     *oauth2.Config
+	revokeURL string
+	store     *tokenStore
+	http      *http.Client
 	verify    func(context.Context, string, string) error
 }
 
-func NewLinks(cfg Outgoing, secret, key string, verify func(context.Context, string, string) error) (*Links, error) {
+func NewLinks(ctx context.Context, cfg Outgoing, key string, verify func(context.Context, string, string) error) (*Links, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	raw, err := base64.StdEncoding.DecodeString(key)
-	if err != nil || len(raw) != 32 {
-		return nil, errors.New("PARDIS_OAUTH_STORAGE_KEY must encode 32 bytes in base64")
-	}
-	block, err := aes.NewCipher(raw)
+	store, err := openTokenStore(cfg.StoreDir, key)
 	if err != nil {
 		return nil, err
 	}
-	aead, err := cipher.NewGCMWithRandomNonce(block)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if cfg.CAFile != "" {
+		pem, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil {
+			return nil, err
+		}
+		if !roots.AppendCertsFromPEM(pem) {
+			return nil, errors.New("no Pardis CA certificates found")
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	}
+	var oauthTransport http.RoundTripper = transport
+	if cfg.Endpoint != "" {
+		internal, _ := url.Parse(cfg.Endpoint)
+		oauthTransport = internalTransport{base: transport, host: internal.Host}
+	}
+	httpClient := &http.Client{Timeout: 15 * time.Second, Transport: oauthTransport, CheckRedirect: noRedirect}
+	links := &Links{cfg: cfg, pending: map[string]pending{}, store: store, http: httpClient, verify: verify}
+	metadata, err := discover(ctx, httpClient, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if err = os.MkdirAll(cfg.StoreDir, 0700); err != nil {
+	registration, err := links.registerClient(ctx, metadata)
+	if err != nil {
 		return nil, err
 	}
-	return &Links{
-		cfg: cfg, cipher: aead, pending: make(map[string]pending), verify: verify,
-		oauth: oauth2.Config{
-			ClientID: cfg.ClientID, ClientSecret: secret, RedirectURL: cfg.CallbackURL,
-			Endpoint: oauth2.Endpoint{AuthURL: cfg.AuthorizeURL, TokenURL: cfg.TokenURL, AuthStyle: oauth2.AuthStyleInParams},
-			Scopes:   []string{"mcp:tools"},
-		},
-	}, nil
+	links.oauth = &oauth2.Config{ClientID: registration, RedirectURL: cfg.CallbackURL,
+		Endpoint: oauth2.Endpoint{AuthURL: metadata.Authorization, TokenURL: metadata.Token, AuthStyle: oauth2.AuthStyleInParams}, Scopes: []string{"mcp:tools"}}
+	links.revokeURL = metadata.Revocation
+	return links, nil
 }
 
-// Serialize refresh, callback and disconnect for each account without holding
-// the pending-state lock during network calls. Stripes bound memory usage.
-func (l *Links) accountLock(user string) *sync.Mutex {
-	sum := sha256.Sum256([]byte(user))
-	return &l.accounts[int(sum[0])%len(l.accounts)]
+type oauthMetadata struct{ Authorization, Token, Revocation string }
+type metadataDocument struct {
+	Issuer        string   `json:"issuer"`
+	Authorization string   `json:"authorization_endpoint"`
+	Token         string   `json:"token_endpoint"`
+	Revocation    string   `json:"revocation_endpoint"`
+	Registration  string   `json:"registration_endpoint"`
+	PKCE          []string `json:"code_challenge_methods_supported"`
 }
 
-func (l *Links) cancel(user string) {
-	for state, p := range l.pending {
-		if p.User == user || time.Now().After(p.Expires) {
-			delete(l.pending, state)
+// internalTransport routes only OAuth server traffic through the private
+// Compose network. The public HTTPS resource and authorize URL are unchanged.
+type internalTransport struct {
+	base http.RoundTripper
+	host string
+}
+
+func (t internalTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	clone := request.Clone(request.Context())
+	target := *request.URL
+	target.Scheme = "http"
+	target.Host = t.host
+	clone.URL = &target
+	return t.base.RoundTrip(clone)
+}
+
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func oauthMetadataURL(cfg Outgoing) string {
+	if cfg.MetadataURL != "" {
+		return cfg.MetadataURL
+	}
+	u, _ := url.Parse(cfg.Resource)
+	u.Path = "/.well-known/oauth-authorization-server"
+	return u.String()
+}
+
+func discover(ctx context.Context, httpClient *http.Client, cfg Outgoing) (*oauthMetadata, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, oauthMetadataURL(cfg), nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := httpClient.Do(request)
+	if err != nil {
+		return nil, ErrTemporary
+	}
+	var doc metadataDocument
+	if readOAuthResponse(response, &doc) != nil {
+		return nil, ErrTemporary
+	}
+	resource, _ := url.Parse(cfg.Resource)
+	for rawEndpoint, expected := range map[string]string{doc.Authorization: "/authorize", doc.Token: "/token", doc.Revocation: "/revoke", doc.Registration: "/register"} {
+		u, err := url.Parse(rawEndpoint)
+		if err != nil || u.Scheme != resource.Scheme || u.Host != resource.Host || u.Path != expected || u.User != nil || u.RawQuery != "" {
+			return nil, errors.New("MCP OAuth endpoint does not match configured resource")
 		}
 	}
+	if doc.Issuer != resource.Scheme+"://"+resource.Host+"/" && doc.Issuer != resource.Scheme+"://"+resource.Host {
+		return nil, errors.New("MCP OAuth issuer mismatch")
+	}
+	if !contains(doc.PKCE, "S256") {
+		return nil, errors.New("MCP does not support PKCE S256")
+	}
+	return &oauthMetadata{Authorization: doc.Authorization, Token: doc.Token, Revocation: doc.Revocation}, nil
 }
-func (l *Links) Start(user, email string) string {
+
+func contains(list []string, value string) bool {
+	for _, item := range list {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+func readOAuthResponse(response *http.Response, out any) error {
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return errors.New("MCP OAuth request rejected")
+	}
+	return json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(out)
+}
+
+func (l *Links) registerClient(ctx context.Context, metadata *oauthMetadata) (string, error) {
+	const registrationPath = "/.oauth-registration"
+	var record struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := l.store.read(registrationPath, "registration", &record); err == nil && record.ClientID != "" {
+		return record.ClientID, nil
+	}
+	registrationURL, err := url.Parse(metadata.Token)
+	if err != nil {
+		return "", err
+	}
+	registrationURL.Path = "/register"
+	body := strings.NewReader(fmt.Sprintf(`{"client_name":"Pardis Mattermost Bot","redirect_uris":[%q],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"],"scope":"mcp:tools"}`, l.cfg.CallbackURL))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, registrationURL.String(), body)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := l.http.Do(request)
+	if err != nil {
+		return "", fmt.Errorf("MCP registration: %w", err)
+	}
+	if readOAuthResponse(response, &record) != nil || record.ClientID == "" {
+		return "", errors.New("MCP dynamic client registration failed")
+	}
+	if err := l.store.write(registrationPath, "registration", record); err != nil {
+		return "", err
+	}
+	return record.ClientID, nil
+}
+
+func (l *Links) accountLock(user string) *sync.Mutex {
+	h := sha256.Sum256([]byte(user))
+	return &l.accounts[int(h[0])%len(l.accounts)]
+}
+
+func stateKey(state string) string  { return "login-" + hex.EncodeToString(sha256Sum(state)) }
+func sha256Sum(value string) []byte { sum := sha256.Sum256([]byte(value)); return sum[:] }
+
+func (l *Links) Start(ctx context.Context, user, email string) (string, error) {
 	lock := l.accountLock(user)
 	lock.Lock()
 	defer lock.Unlock()
+	state, verifier := randomToken(), oauth2.GenerateVerifier()
+	record := pending{User: user, Email: email, Verifier: verifier, Expires: time.Now().Add(5 * time.Minute)}
 	l.pendingMu.Lock()
-	defer l.pendingMu.Unlock()
-	l.cancel(user)
-	state := rand.Text()
-	verifier := oauth2.GenerateVerifier()
-	l.pending[state] = pending{user, email, verifier, time.Now().Add(5 * time.Minute)}
-	return l.oauth.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("resource", l.cfg.Resource))
+	for key, previous := range l.pending {
+		if previous.User == user || time.Now().After(previous.Expires) {
+			delete(l.pending, key)
+			_ = l.store.delete(key)
+		}
+	}
+	l.pending[state] = record
+	l.pendingMu.Unlock()
+	if err := l.store.write(stateKey(state), state, record); err != nil {
+		return "", err
+	}
+	return l.oauth.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("resource", l.cfg.Resource)), nil
 }
+
 func (l *Links) Callback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	q := r.URL.Query()
-	state := q.Get("state")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	state, code := r.URL.Query().Get("state"), r.URL.Query().Get("code")
 	l.pendingMu.Lock()
-	p, ok := l.pending[state]
+	record, exists := l.pending[state]
 	l.pendingMu.Unlock()
-	if !ok {
+	if !exists {
+		if err := l.store.read(stateKey(state), state, &record); err != nil {
+			exists = false
+		} else {
+			exists = true
+		}
+	}
+	if !exists || record.User == "" || record.Email == "" || code == "" || state == "" || time.Now().After(record.Expires) || r.URL.Query().Get("error") != "" {
 		http.Error(w, "Login expired or declined. Start again in your bot DM.", http.StatusBadRequest)
 		return
 	}
-	lock := l.accountLock(p.User)
+	lock := l.accountLock(record.User)
 	lock.Lock()
 	defer lock.Unlock()
 	l.pendingMu.Lock()
-	p, ok = l.pending[state]
 	delete(l.pending, state)
 	l.pendingMu.Unlock()
-	if !ok || time.Now().After(p.Expires) || q.Get("code") == "" {
-		http.Error(w, "Login expired or declined. Start again in your bot DM.", http.StatusBadRequest)
+	_ = l.store.delete(stateKey(state))
+	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, l.http)
+	token, err := l.oauth.Exchange(ctx, code, oauth2.VerifierOption(record.Verifier), oauth2.SetAuthURLParam("resource", l.cfg.Resource))
+	if err != nil || token.RefreshToken == "" || !token.Valid() || token.Expiry.IsZero() {
+		http.Error(w, "Could not link this account. Start again in your bot DM.", http.StatusForbidden)
 		return
 	}
-	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, client)
-	t, err := l.oauth.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(p.Verifier), oauth2.SetAuthURLParam("resource", l.cfg.Resource))
-	if err != nil || !t.Valid() || t.Expiry.IsZero() || l.verify(ctx, t.AccessToken, p.Email) != nil {
-		http.Error(w, "Could not link this account. Sign in with your Mattermost work identity.", http.StatusForbidden)
+	if err := l.verify(ctx, token.AccessToken, record.Email); err != nil {
+		http.Error(w, "This account does not match your Mattermost identity.", http.StatusForbidden)
 		return
 	}
-	if err = l.save(p.User, t); err != nil {
-		http.Error(w, "Could not save session.", http.StatusInternalServerError)
+	if err := l.store.write(userFileKey(record.User), record.User, storedGrant{ClientID: l.oauth.ClientID, Token: token, Version: randomToken()}); err != nil {
+		http.Error(w, "Could not save Pardis session.", http.StatusInternalServerError)
 		return
 	}
 	_, _ = w.Write([]byte("Pardis connected. Return to your bot DM."))
 }
-func (l *Links) file(user string) string {
+
+func userFileKey(user string) string {
 	h := sha256.Sum256([]byte(user))
-	return filepath.Join(l.cfg.StoreDir, hex.EncodeToString(h[:]))
-}
-func (l *Links) save(user string, t *oauth2.Token) error {
-	b, err := json.Marshal(t)
-	if err != nil {
-		return err
-	}
-	b = l.cipher.Seal(nil, nil, b, []byte(user))
-	f, err := os.CreateTemp(l.cfg.StoreDir, ".session-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(f.Name()) }()
-	_, err = f.Write(b)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), l.file(user))
+	return hex.EncodeToString(h[:])
 }
 
-// Disconnect revokes the server grant before forgetting it. On a transient
-// failure the caller can retry revocation using the same saved credential.
-func (l *Links) Disconnect(ctx context.Context, user string) error {
-	lock := l.accountLock(user)
-	lock.Lock()
-	defer lock.Unlock()
-	l.pendingMu.Lock()
-	l.cancel(user)
-	l.pendingMu.Unlock()
-	t, err := l.load(user)
-	if errors.Is(err, ErrUnlinked) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	token, hint := t.RefreshToken, "refresh_token"
-	if token == "" {
-		token, hint = t.AccessToken, "access_token"
-	}
-	form := url.Values{"token": {token}, "token_type_hint": {hint}, "client_id": {l.cfg.ClientID}}
-	if l.oauth.ClientSecret != "" {
-		form.Set("client_secret", l.oauth.ClientSecret)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.cfg.RevokeURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := client.Do(req)
-	if err != nil {
-		return errors.New("pardis revocation unavailable")
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return errors.New("pardis revocation unavailable")
-	}
-	return os.Remove(l.file(user))
-}
-func (l *Links) load(user string) (*oauth2.Token, error) {
-	b, err := os.ReadFile(l.file(user))
-	if os.IsNotExist(err) {
-		return nil, ErrUnlinked
-	}
-	if err != nil {
-		return nil, err
-	}
-	b, err = l.cipher.Open(nil, nil, b, []byte(user))
-	if err != nil {
-		return nil, err
-	}
-	var t oauth2.Token
-	if err = json.Unmarshal(b, &t); err != nil {
-		return nil, err
-	}
-	return &t, nil
-}
 func (l *Links) Token(ctx context.Context, user string) (string, error) {
 	lock := l.accountLock(user)
 	lock.Lock()
 	defer lock.Unlock()
-	t, err := l.load(user)
-	if err != nil {
+	var record storedGrant
+	if err := l.store.read(userFileKey(user), user, &record); err != nil {
 		return "", err
 	}
-	if t.Valid() {
-		return t.AccessToken, nil
+	if record.Token != nil && record.Token.Valid() {
+		return record.Token.AccessToken, nil
 	}
-	if t.RefreshToken == "" {
+	if record.Token == nil || record.Token.RefreshToken == "" || record.ClientID != l.oauth.ClientID {
 		return "", ErrUnlinked
 	}
-	refreshed, err := l.oauth.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, client), t).Token()
+	config := *l.oauth
+	config.ClientID = record.ClientID
+	refreshed, err := config.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, l.http), record.Token).Token()
 	if err != nil {
-		var e *oauth2.RetrieveError
-		if errors.As(err, &e) && e.ErrorCode == "invalid_grant" {
+		var oauthError *oauth2.RetrieveError
+		if errors.As(err, &oauthError) && oauthError.ErrorCode == "invalid_grant" {
 			return "", ErrUnlinked
 		}
-		return "", errors.New("pardis token refresh unavailable")
+		return "", ErrTemporary
 	}
-	if !refreshed.Valid() || refreshed.Expiry.IsZero() {
-		return "", ErrUnlinked
+	if refreshed.RefreshToken == "" || !refreshed.Valid() || refreshed.Expiry.IsZero() {
+		return "", ErrTemporary
 	}
-	if err = l.save(user, refreshed); err != nil {
+	if err := l.store.write(userFileKey(user), user, storedGrant{ClientID: record.ClientID, Token: refreshed, Version: randomToken()}); err != nil {
 		return "", err
 	}
 	return refreshed.AccessToken, nil
+}
+
+func (l *Links) Invalidate(user string) error {
+	lock := l.accountLock(user)
+	lock.Lock()
+	defer lock.Unlock()
+	return l.store.delete(userFileKey(user))
+}
+
+func (l *Links) Disconnect(ctx context.Context, user string) error {
+	lock := l.accountLock(user)
+	lock.Lock()
+	defer lock.Unlock()
+	var record storedGrant
+	if err := l.store.read(userFileKey(user), user, &record); errors.Is(err, ErrUnlinked) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if record.Token == nil {
+		return ErrTemporary
+	}
+	token, hint := record.Token.RefreshToken, "refresh_token"
+	if token == "" {
+		token, hint = record.Token.AccessToken, "access_token"
+	}
+	form := url.Values{"token": {token}, "token_type_hint": {hint}, "client_id": {record.ClientID}}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, l.revokeURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err := l.http.Do(request)
+	if err != nil {
+		return ErrTemporary
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return ErrTemporary
+	}
+	return l.store.delete(userFileKey(user))
 }

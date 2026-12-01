@@ -6,7 +6,9 @@ import (
 	"strings"
 
 	"github.com/snapp-incubator/snappcloud-bot/internal/botoauth"
+	"github.com/snapp-incubator/snappcloud-bot/internal/brain"
 	"github.com/snapp-incubator/snappcloud-bot/internal/mattermost"
+	"github.com/snapp-incubator/snappcloud-bot/internal/mcp"
 )
 
 type Pardis struct {
@@ -28,7 +30,12 @@ func (s *Service) pardisDM(ctx context.Context, p mattermost.Post, user mattermo
 	service := s.pardis
 	switch strings.ToLower(strings.TrimSpace(query)) {
 	case "connect pardis":
-		s.replyTo(ctx, p, "Sign in to Pardis with your work account: "+service.Links.Start(user.ID, user.Email))
+		login, err := service.Links.Start(ctx, user.ID, user.Email)
+		if err != nil {
+			s.replyTo(ctx, p, "Pardis sign-in is temporarily unavailable. Try again shortly.")
+			return nil
+		}
+		s.replyTo(ctx, p, "Sign in to Pardis with your work account: "+login)
 		return nil
 	case "disconnect pardis":
 		if err := service.Links.Disconnect(ctx, user.ID); err != nil {
@@ -48,7 +55,16 @@ func (s *Service) pardisDM(ctx context.Context, p mattermost.Post, user mattermo
 		return nil
 	}
 	if err = service.Verify(ctx, token, user.Email); err != nil {
-		s.replyTo(ctx, p, "Pardis could not verify your linked identity. Retry or send `connect pardis`.")
+		if errors.Is(err, mcp.ErrCredentialRefused) {
+			_ = service.Links.Invalidate(user.ID)
+			s.replyTo(ctx, p, "Your Pardis session expired or was revoked. Send `connect pardis` to sign in again.")
+			return nil
+		}
+		if errors.Is(err, brain.ErrIdentityMismatch) {
+			s.replyTo(ctx, p, "This Pardis login does not match your Mattermost identity. Send `connect pardis` and use your matching work account.")
+			return nil
+		}
+		s.replyTo(ctx, p, "Pardis is temporarily unavailable. Your connection is preserved; try again shortly.")
 		return nil
 	}
 	key := convKeyFor(user.ID, p)

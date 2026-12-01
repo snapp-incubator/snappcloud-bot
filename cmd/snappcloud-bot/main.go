@@ -285,15 +285,19 @@ func run(configPath, addr string, log *slog.Logger) error {
 		Reports:         reportOpts,
 	}, log)
 	if o := cfg.Pardis; o != nil {
-		verify := func(ctx context.Context, token, email string) error {
-			return brain.VerifyPardis(ctx, o.Resource, token, email)
+		mcpURL := o.Resource
+		if o.Endpoint != "" {
+			mcpURL = o.Endpoint
 		}
-		links, err := botoauth.NewLinks(*o, os.Getenv("PARDIS_OAUTH_CLIENT_SECRET"), os.Getenv("PARDIS_OAUTH_STORAGE_KEY"), verify)
+		verify := func(ctx context.Context, token, email string) error {
+			return brain.VerifyPardis(ctx, mcpURL, token, email)
+		}
+		links, err := botoauth.NewLinks(ctx, *o, os.Getenv("PARDIS_OAUTH_STORAGE_KEY"), verify)
 		if err != nil {
 			return err
 		}
 		svc.SetPardis(&bot.Pardis{Links: links, Verify: verify, Answer: func(ctx context.Context, token, user, question, history, reqID string) (string, error) {
-			return theBrain.AnswerPardis(ctx, o.Resource, token, user, question, history, reqID)
+			return theBrain.AnswerPardis(ctx, mcpURL, token, user, question, history, reqID)
 		}})
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /oauth/callback", links.Callback)

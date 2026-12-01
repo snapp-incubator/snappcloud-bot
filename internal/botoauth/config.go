@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -21,13 +22,23 @@ type Incoming struct {
 	Scope                    string            `yaml:"scope"`
 }
 type Outgoing struct {
-	Resource     string `yaml:"resource"`
-	AuthorizeURL string `yaml:"authorizeURL"`
-	TokenURL     string `yaml:"tokenURL"`
-	RevokeURL    string `yaml:"revokeURL"`
-	CallbackURL  string `yaml:"callbackURL"`
-	ClientID     string `yaml:"clientID"`
-	StoreDir     string `yaml:"storeDir"`
+	Resource    string `yaml:"resource"`
+	Endpoint    string `yaml:"endpoint"`
+	MetadataURL string `yaml:"metadataURL"`
+	CallbackURL string `yaml:"callbackURL"`
+	StoreDir    string `yaml:"storeDir"`
+	CAFile      string `yaml:"caFile"`
+}
+
+func metadataOrigin(metadataURL, resource string) bool {
+	metadata, err := url.Parse(metadataURL)
+	resourceURL, resourceErr := url.Parse(resource)
+	return err == nil && resourceErr == nil && (metadata.Scheme != resourceURL.Scheme || metadata.Host != resourceURL.Host)
+}
+
+func internalMCPURL(value string) bool {
+	u, err := url.Parse(value)
+	return err == nil && u.Scheme == "http" && u.Hostname() == "mcp" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.EscapedPath() == "/mcp"
 }
 
 func httpsURL(s string) bool {
@@ -61,9 +72,22 @@ func (o Incoming) Validate() error {
 	return nil
 }
 func (o Outgoing) Validate() error {
-	u, _ := url.Parse(o.CallbackURL)
-	if !httpsURL(o.Resource) || !httpsURL(o.AuthorizeURL) || !httpsURL(o.TokenURL) || !httpsURL(o.RevokeURL) || !httpsURL(o.CallbackURL) || u.Path != "/oauth/callback" || o.ClientID == "" || !strings.HasPrefix(o.StoreDir, "/") {
-		return errors.New("invalid Pardis OAuth HTTPS endpoints, callback, client ID or absolute storage directory")
+	u, err := url.Parse(o.CallbackURL)
+	r, resourceErr := url.Parse(o.Resource)
+	if resourceErr != nil || err != nil || !httpsURL(o.Resource) || r.Path != "/mcp" || !httpsURL(o.CallbackURL) || u.Path != "/oauth/callback" || !strings.HasPrefix(o.StoreDir, "/") {
+		return errors.New("invalid Pardis OAuth resource, HTTPS callback or absolute storage directory")
+	}
+	if o.Endpoint != "" && !internalMCPURL(o.Endpoint) {
+		return errors.New("Pardis endpoint may use only the co-located mcp Compose service at /mcp")
+	}
+	if o.MetadataURL != "" && !httpsURL(o.MetadataURL) {
+		return errors.New("Pardis OAuth metadataURL must be HTTPS")
+	}
+	if o.MetadataURL != "" && metadataOrigin(o.MetadataURL, o.Resource) {
+		return errors.New("Pardis OAuth metadataURL and resource must share one HTTPS origin")
+	}
+	if o.CAFile != "" && !filepath.IsAbs(o.CAFile) {
+		return errors.New("Pardis OAuth caFile must be absolute")
 	}
 	return nil
 }

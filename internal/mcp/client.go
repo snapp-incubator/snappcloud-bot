@@ -31,10 +31,11 @@ type Client struct {
 	allow map[string]bool
 	http  *http.Client
 
-	mu        sync.Mutex
-	sessionID string
-	initDone  bool
-	nextID    int
+	mu           sync.Mutex
+	sessionID    string
+	instructions string
+	initDone     bool
+	nextID       int
 }
 
 // New builds a client. authHeader is the full Authorization value ("" = none).
@@ -69,6 +70,16 @@ var (
 // URL is the server's endpoint, for logs: the mux names servers by cluster and
 // position, which does not say which server it was.
 func (c *Client) URL() string { return c.url }
+
+// InstructionsContext returns MCP-authored workflow guidance from initialization.
+func (c *Client) InstructionsContext(ctx context.Context) (string, error) {
+	if err := c.ensureInit(ctx); err != nil {
+		return "", err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.instructions, nil
+}
 
 // Allowed reports whether a tool may be used. An empty allow-list means every
 // tool the server advertises.
@@ -115,7 +126,7 @@ func (c *Client) ensureInit(ctx context.Context) error {
 	if done {
 		return nil
 	}
-	_, err := c.call(ctx, "initialize", map[string]any{
+	result, err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion": protocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "snappcloud-bot", "version": "1"},
@@ -125,7 +136,16 @@ func (c *Client) ensureInit(ctx context.Context) error {
 	}
 	// Fire-and-forget the initialized notification (no id, no response expected).
 	_ = c.notify(ctx, "notifications/initialized")
+	var initialized struct {
+		Instructions string `json:"instructions"`
+	}
+	if len(result) > 0 {
+		if err := json.Unmarshal(result, &initialized); err != nil {
+			return fmt.Errorf("initialize response: %w", err)
+		}
+	}
 	c.mu.Lock()
+	c.instructions = initialized.Instructions
 	c.initDone = true
 	c.mu.Unlock()
 	return nil

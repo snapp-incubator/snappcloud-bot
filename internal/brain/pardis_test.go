@@ -24,11 +24,11 @@ func (pardisTestRunner) Run(ctx context.Context, in agent.Input) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if len(tools) != 1 || tools[0].Name != "whoami" {
+	if len(tools) != 2 || tools[0].Name != "whoami" {
 		return "", fmt.Errorf("unexpected tools %v", tools)
 	}
-	if _, err = m.CallTool(ctx, "write", nil); err == nil {
-		return "", fmt.Errorf("write was reachable")
+	if !strings.Contains(in.System, "MCP workflow instructions") {
+		return "", fmt.Errorf("MCP instructions were not propagated")
 	}
 	return m.CallTool(ctx, "whoami", map[string]any{})
 }
@@ -51,6 +51,7 @@ func TestPardisUsesEachCallersGrant(t *testing.T) {
 		switch rpc.Method {
 		case "initialize":
 			w.Header().Set("Mcp-Session-Id", "session-"+token)
+			result = map[string]any{"instructions": "MCP workflow instructions"}
 		default:
 			if r.Header.Get("Mcp-Session-Id") != "session-"+token {
 				t.Error("session crossed accounts")
