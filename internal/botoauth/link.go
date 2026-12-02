@@ -66,9 +66,8 @@ func NewLinks(ctx context.Context, cfg Outgoing, key string, verify func(context
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
 	var oauthTransport http.RoundTripper = transport
-	if cfg.Endpoint != "" {
-		internal, _ := url.Parse(cfg.Endpoint)
-		oauthTransport = internalTransport{base: transport, host: internal.Host}
+	if !cfg.External {
+		oauthTransport = internalTransport{base: transport, host: coLocatedMCP}
 	}
 	httpClient := &http.Client{Timeout: 15 * time.Second, Transport: oauthTransport, CheckRedirect: noRedirect}
 	links := &Links{cfg: cfg, pending: map[string]pending{}, store: store, http: httpClient, verify: verify}
@@ -115,9 +114,6 @@ func (t internalTransport) RoundTrip(request *http.Request) (*http.Response, err
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func oauthMetadataURL(cfg Outgoing) string {
-	if cfg.MetadataURL != "" {
-		return cfg.MetadataURL
-	}
 	u, _ := url.Parse(cfg.Resource)
 	u.Path = "/.well-known/oauth-authorization-server"
 	return u.String()

@@ -55,7 +55,6 @@ api:
   addr: ":8081"
 pardisOAuth:
   resource: https://pardis.example.org/mcp
-  endpoint: http://mcp:8000/mcp
   callbackURL: https://bot.example.org/oauth/callback
   storeDir: /data/oauth
 ```
@@ -67,13 +66,13 @@ reused across restarts. Authorization requests use PKCE S256 and the exact MCP
 resource. No static client ID or client secret is configured. MCP, Central
 Auth, IAM and GitLab keep their own credentials and access checks.
 
-`endpoint` is optional and restricted to the co-located `mcp` Compose service
-at `/mcp`. OAuth metadata, registration, token exchange, refresh, revocation,
-identity checks and MCP calls use this private route. The browser authorization
-URL and OAuth resource remain public HTTPS values. The metadata URL is derived
-from the resource by default; a custom `metadataURL` must share the resource
-origin. `caFile` optionally adds a trusted CA for the external HTTPS MCP path;
-TLS verification is never disabled.
+For the default co-located mode, the implementation uses `mcp:8000` directly;
+there is no second MCP endpoint to configure. OAuth metadata, registration,
+token exchange, refresh, revocation, identity checks and MCP calls use this
+private route. The browser authorization URL and OAuth resource remain public
+HTTPS values. Discovery always uses the public resource's metadata. Set
+`external: true` only when MCP is not co-located. `caFile` optionally adds a
+trusted CA for that direct HTTPS path; TLS verification is never disabled.
 
 Set `PARDIS_OAUTH_STORAGE_KEY` to a base64-encoded 32-byte random key. Persist
 `storeDir` on a private volume for the single bot replica. Supply the usual

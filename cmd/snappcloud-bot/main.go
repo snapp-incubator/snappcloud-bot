@@ -285,10 +285,7 @@ func run(configPath, addr string, log *slog.Logger) error {
 		Reports:         reportOpts,
 	}, log)
 	if o := cfg.Pardis; o != nil {
-		mcpURL := o.Resource
-		if o.Endpoint != "" {
-			mcpURL = o.Endpoint
-		}
+		mcpURL := o.Endpoint()
 		verify := func(ctx context.Context, token, email string) error {
 			return brain.VerifyPardis(ctx, mcpURL, token, email)
 		}

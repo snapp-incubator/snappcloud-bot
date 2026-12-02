@@ -23,22 +23,22 @@ type Incoming struct {
 }
 type Outgoing struct {
 	Resource    string `yaml:"resource"`
-	Endpoint    string `yaml:"endpoint"`
-	MetadataURL string `yaml:"metadataURL"`
 	CallbackURL string `yaml:"callbackURL"`
 	StoreDir    string `yaml:"storeDir"`
 	CAFile      string `yaml:"caFile"`
+	// External selects direct public HTTPS transport for a non-co-located MCP.
+	External bool `yaml:"external"`
 }
 
-func metadataOrigin(metadataURL, resource string) bool {
-	metadata, err := url.Parse(metadataURL)
-	resourceURL, resourceErr := url.Parse(resource)
-	return err == nil && resourceErr == nil && (metadata.Scheme != resourceURL.Scheme || metadata.Host != resourceURL.Host)
-}
+const coLocatedMCP = "mcp:8000"
 
-func internalMCPURL(value string) bool {
-	u, err := url.Parse(value)
-	return err == nil && u.Scheme == "http" && u.Hostname() == "mcp" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && u.EscapedPath() == "/mcp"
+// Endpoint is fixed inside the shared Compose network. The public Resource is
+// still the OAuth audience, metadata issuer and browser-facing MCP origin.
+func (o Outgoing) Endpoint() string {
+	if o.External {
+		return o.Resource
+	}
+	return "http://" + coLocatedMCP + "/mcp"
 }
 
 func httpsURL(s string) bool {
@@ -76,15 +76,6 @@ func (o Outgoing) Validate() error {
 	r, resourceErr := url.Parse(o.Resource)
 	if resourceErr != nil || err != nil || !httpsURL(o.Resource) || r.Path != "/mcp" || !httpsURL(o.CallbackURL) || u.Path != "/oauth/callback" || !strings.HasPrefix(o.StoreDir, "/") {
 		return errors.New("invalid Pardis OAuth resource, HTTPS callback or absolute storage directory")
-	}
-	if o.Endpoint != "" && !internalMCPURL(o.Endpoint) {
-		return errors.New("pardis endpoint may use only the co-located mcp Compose service at /mcp")
-	}
-	if o.MetadataURL != "" && !httpsURL(o.MetadataURL) {
-		return errors.New("pardis OAuth metadataURL must be HTTPS")
-	}
-	if o.MetadataURL != "" && metadataOrigin(o.MetadataURL, o.Resource) {
-		return errors.New("pardis OAuth metadataURL and resource must share one HTTPS origin")
 	}
 	if o.CAFile != "" && !filepath.IsAbs(o.CAFile) {
 		return errors.New("pardis OAuth caFile must be absolute")

@@ -115,7 +115,7 @@ func oauthTestLinks(t *testing.T, server *oauthTestServer, dir string) *Links {
 	if err := os.WriteFile(caFile, cert, 0600); err != nil {
 		t.Fatal(err)
 	}
-	links, err := NewLinks(context.Background(), Outgoing{MetadataURL: server.server.URL + "/.well-known/oauth-authorization-server", Resource: server.server.URL + "/mcp", CallbackURL: "https://bot.example/oauth/callback", StoreDir: dir, CAFile: caFile}, "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", func(_ context.Context, token, email string) error {
+	links, err := NewLinks(context.Background(), Outgoing{Resource: server.server.URL + "/mcp", External: true, CallbackURL: "https://bot.example/oauth/callback", StoreDir: dir, CAFile: caFile}, "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", func(_ context.Context, token, email string) error {
 		if token == "opaque-access" && email == "alice@example.test" {
 			return nil
 		}
