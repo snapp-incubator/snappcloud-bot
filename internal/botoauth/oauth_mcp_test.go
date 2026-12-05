@@ -38,6 +38,10 @@ func newOAuthTestServer(t *testing.T) *oauthTestServer {
 	m.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := "https://" + r.Host
 		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource/mcp":
+			oauthTestJSON(w, http.StatusOK, map[string]any{
+				"resource": base + "/mcp", "authorization_servers": []string{base + "/"},
+			})
 		case "/.well-known/oauth-authorization-server":
 			oauthTestJSON(w, http.StatusOK, map[string]any{
 				"issuer": base, "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token",
@@ -115,7 +119,13 @@ func oauthTestLinks(t *testing.T, server *oauthTestServer, dir string) *Links {
 	if err := os.WriteFile(caFile, cert, 0600); err != nil {
 		t.Fatal(err)
 	}
-	links, err := NewLinks(context.Background(), Outgoing{Resource: server.server.URL + "/mcp", External: true, CallbackURL: "https://bot.example/oauth/callback", StoreDir: dir, CAFile: caFile}, "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", func(_ context.Context, token, email string) error {
+	cfg := Outgoing{Resource: server.server.URL + "/mcp", CallbackURL: "https://bot.example/oauth/callback", StoreDir: dir, CAFile: caFile}
+	transport, err := cfg.Transport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	links, err := NewLinks(context.Background(), cfg, "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", transport, func(_ context.Context, token, email string) error {
 		if token == "opaque-access" && email == "alice@example.test" {
 			return nil
 		}
@@ -129,10 +139,7 @@ func oauthTestLinks(t *testing.T, server *oauthTestServer, dir string) *Links {
 
 func oauthTestCallback(t *testing.T, server *oauthTestServer, links *Links, user string) string {
 	t.Helper()
-	location, err := links.Start(context.Background(), user, user+"@example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	location := links.Start(user, user+"@example.test")
 	u, _ := url.Parse(location)
 	q := u.Query()
 	if q.Get("resource") != server.server.URL+"/mcp" || q.Get("code_challenge_method") != "S256" || q.Get("scope") != "mcp:tools" {
@@ -159,9 +166,6 @@ func TestMCPOAuthLifecycle(t *testing.T) {
 		t.Fatal("replayed callback accepted")
 	}
 	restarted := oauthTestLinks(t, server, dir)
-	if _, err := restarted.Start(context.Background(), "bob", "bob@example.test"); err != nil {
-		t.Fatal(err)
-	}
 	if server.registrations.Load() != 1 {
 		t.Fatal("dynamic client re-registered after restart")
 	}
@@ -188,10 +192,7 @@ func TestMCPIdentityMismatchAndEncryptedBinding(t *testing.T) {
 	links := oauthTestLinks(t, server, t.TempDir())
 	// Keep a linked user for the cross-user ciphertext check.
 	oauthTestCallback(t, server, links, "alice")
-	location, err := links.Start(context.Background(), "bob", "bob@example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	location := links.Start("bob", "bob@example.test")
 	u, _ := url.Parse(location)
 	server.challenge = u.Query().Get("code_challenge")
 	w := httptest.NewRecorder()
@@ -211,22 +212,54 @@ func TestMCPIdentityMismatchAndEncryptedBinding(t *testing.T) {
 	}
 }
 
-// restart uses a separate in-memory instance but shares the persistent volume.
-func TestMCPPersistsLoginStateAcrossRestart(t *testing.T) {
+func TestMCPPendingLoginCancellation(t *testing.T) {
 	server := newOAuthTestServer(t)
 	dir := t.TempDir()
-	first := oauthTestLinks(t, server, dir)
-	location, err := first.Start(context.Background(), "alice", "alice@example.test")
-	if err != nil {
+	links := oauthTestLinks(t, server, dir)
+	oldLink, _ := url.Parse(links.Start("alice", "alice@example.test"))
+	activeLink, _ := url.Parse(links.Start("alice", "alice@example.test"))
+	if err := links.Disconnect(context.Background(), "alice"); err != nil {
 		t.Fatal(err)
 	}
-	u, _ := url.Parse(location)
-	server.challenge = u.Query().Get("code_challenge")
-	second := oauthTestLinks(t, server, dir)
-	w := httptest.NewRecorder()
-	second.Callback(w, httptest.NewRequest(http.MethodGet, "/oauth/callback?code=single-use&state="+u.Query().Get("state"), nil))
-	if w.Code != http.StatusOK {
-		t.Fatalf("persistent pending state rejected: %d", w.Code)
+	newLink, _ := url.Parse(links.Start("alice", "alice@example.test"))
+	restarted := oauthTestLinks(t, server, dir)
+	for _, attempt := range []struct {
+		links *Links
+		url   *url.URL
+	}{
+		{links, oldLink},
+		{links, activeLink},
+		{restarted, newLink},
+	} {
+		w := httptest.NewRecorder()
+		attempt.links.Callback(w, httptest.NewRequest(http.MethodGet, "/oauth/callback?code=single-use&state="+attempt.url.Query().Get("state"), nil))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("cancelled or restarted pending login returned %d", w.Code)
+		}
+	}
+}
+
+func TestMCPGrantBindingAndInvalidation(t *testing.T) {
+	server := newOAuthTestServer(t)
+	links := oauthTestLinks(t, server, t.TempDir())
+	oauthTestCallback(t, server, links, "alice")
+	if err := links.Invalidate("alice", "old-access"); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := links.Token(context.Background(), "alice"); err != nil || token != "opaque-access" {
+		t.Fatal("stale 401 discarded the current grant", err)
+	}
+
+	var record storedGrant
+	if err := links.store.read(userFileKey("alice"), "alice", &record); err != nil {
+		t.Fatal(err)
+	}
+	record.Binding.Resource = "https://other.example.test/mcp"
+	if err := links.store.write(userFileKey("alice"), "alice", record); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := links.Token(context.Background(), "alice"); !errors.Is(err, ErrUnlinked) {
+		t.Fatal("grant for a different audience was accepted", err)
 	}
 }
 
@@ -234,7 +267,7 @@ func TestMCPRefreshRotationAndFailure(t *testing.T) {
 	server := newOAuthTestServer(t)
 	links := oauthTestLinks(t, server, t.TempDir())
 	key := userFileKey("alice")
-	old := storedGrant{ClientID: links.oauth.ClientID, Token: &oauth2.Token{AccessToken: "expired", RefreshToken: "refresh-1", Expiry: time.Now().Add(-time.Minute)}, Version: "before"}
+	old := storedGrant{Binding: links.binding(), Token: &oauth2.Token{AccessToken: "expired", RefreshToken: "refresh-1", Expiry: time.Now().Add(-time.Minute)}}
 	if err := links.store.write(key, "alice", old); err != nil {
 		t.Fatal(err)
 	}

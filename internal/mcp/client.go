@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/snapp-incubator/snappcloud-bot/internal/identity"
@@ -26,7 +27,8 @@ type Client struct {
 	url            string
 	authHeader     string // full Authorization header value ("" = none)
 	selfAuthorized bool   // identity-aware server: forward X-Remote-User, tools self-authorize
-	unscoped       bool   // results shared by every authorized user: no scoping, no filtering
+	delegated      bool
+	unscoped       bool // results shared by every authorized user: no scoping, no filtering
 	// allow, when non-empty, is the only set of tools this server may expose.
 	allow map[string]bool
 	http  *http.Client
@@ -36,6 +38,7 @@ type Client struct {
 	instructions string
 	initDone     bool
 	nextID       int
+	unauthorized atomic.Bool
 }
 
 // New builds a client. authHeader is the full Authorization value ("" = none).
@@ -139,7 +142,7 @@ func (c *Client) ensureInit(ctx context.Context) error {
 	var initialized struct {
 		Instructions string `json:"instructions"`
 	}
-	if len(result) > 0 {
+	if c.delegated && len(result) > 0 {
 		if err := json.Unmarshal(result, &initialized); err != nil {
 			return fmt.Errorf("initialize response: %w", err)
 		}
@@ -216,7 +219,8 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
-		IsError bool `json:"isError"`
+		IsError           bool            `json:"isError"`
+		StructuredContent json.RawMessage `json:"structuredContent"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return "", fmt.Errorf("decode tool result: %w", err)
@@ -229,6 +233,9 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 	}
 	if out.IsError {
 		return "", fmt.Errorf("tool reported error: %s", b.String())
+	}
+	if c.delegated && b.Len() == 0 && len(out.StructuredContent) > 0 {
+		return string(out.StructuredContent), nil
 	}
 	return b.String(), nil
 }
@@ -277,6 +284,9 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			if c.authHeader == "" {
 				return nil, fmt.Errorf("%w: %w", ErrNoCredential, err)
+			}
+			if c.delegated && resp.StatusCode == http.StatusUnauthorized {
+				c.unauthorized.Store(true)
 			}
 			return nil, fmt.Errorf("%w: %w", ErrCredentialRefused, err)
 		}
@@ -427,8 +437,15 @@ func decodeSSE(r io.Reader, id int) (*rpcResponse, error) {
 }
 
 // NewDelegated limits a user credential to its configured resource endpoint.
-func NewDelegated(resource, token string, timeout time.Duration, tools ...string) *Client {
+func NewDelegated(resource, token string, transport *http.Transport, timeout time.Duration, tools ...string) *Client {
 	c := New(resource, "Bearer "+token, false, timeout, tools...)
+	c.delegated = true
+	if transport != nil {
+		c.http.Transport = transport
+	}
 	c.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return c
 }
+
+// Unauthorized reports whether MCP rejected the credential with HTTP 401.
+func (c *Client) Unauthorized() bool { return c.unauthorized.Load() }

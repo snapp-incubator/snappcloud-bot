@@ -45,9 +45,9 @@ clients use the existing `/mcp` endpoint.
 
 ## The Pardis bot calls the user's MCP server
 
-The Pardis deployment co-locates its container with MCP on one ECS and joins
-MCP's private Compose network. Its public OAuth resource remains the exact
-`MCP_RESOURCE_URL`; only transport is internal.
+The Pardis bot runs beside MCP on the same ECS, in its own Compose project and
+network. It uses MCP's existing private HTTPS endpoint. Set the resource to
+the exact `MCP_RESOURCE_URL`.
 
 ```yaml
 api:
@@ -66,33 +66,32 @@ reused across restarts. Authorization requests use PKCE S256 and the exact MCP
 resource. No static client ID or client secret is configured. MCP, Central
 Auth, IAM and GitLab keep their own credentials and access checks.
 
-For the default co-located mode, the implementation uses `mcp:8000` directly;
-there is no second MCP endpoint to configure. OAuth metadata, registration,
-token exchange, refresh, revocation, identity checks and MCP calls use this
-private route. The browser authorization URL and OAuth resource remain public
-HTTPS values. Discovery always uses the public resource's metadata. Set
-`external: true` only when MCP is not co-located. `caFile` optionally adds a
-trusted CA for that direct HTTPS path; TLS verification is never disabled.
+The bot verifies MCP's protected-resource and authorization-server metadata
+before it registers a client. OAuth and MCP tools use the same verified
+HTTPS transport. `caFile` optionally adds a trusted CA.
 
 Set `PARDIS_OAUTH_STORAGE_KEY` to a base64-encoded 32-byte random key. Persist
 `storeDir` on a private volume for the single bot replica. Supply the usual
 Mattermost and LLM configuration, empty `authz.regions`, `agent.clusters` and
 `agent.globalServers`, and disable the query API, schedules, alerts and
-best-practice reports. Route only `GET /oauth/callback` to the bot's
-`api.addr` listener (default port 8081). Exclude callback query strings from
-proxy logs.
+best-practice reports. The dedicated `api.addr` listener (default port 8081)
+serves `GET /oauth/callback` and `GET /readyz`. Exclude callback query strings
+from proxy logs.
 
 In a one-to-one bot DM send `connect pardis`, follow the link within five
 minutes, then ask a cloud question. Login uses one-time state and verifies the
 Pardis identity against the user's verified Mattermost email. Both services
-must report the same directory-managed email. Pending login state and grants
-are encrypted per Mattermost account and refreshed when needed; rotated
-refresh grants are persisted under a per-account lock.
+must report the same directory-managed email. A pending sign-in is cancelled
+by a restart, a new sign-in, or a disconnect command. The bot stores grants
+encrypted per Mattermost account and saves rotated refresh grants under a
+per-account lock. Users who previously linked through a static OAuth client
+must sign in once with the registered public client.
 
 The bot exposes MCP's currently enabled tools and passes its initialization
 instructions to the reasoning model. It does not duplicate MCP's viewer/admin
 or operation approval checks. The MCP controls each user's effective access.
-MCP authentication `401` invalidates the local grant and asks for a new login;
-temporary MCP, Central Auth or refresh errors preserve the grant. Send
+An MCP `401` clears the rejected grant. An authorization denial or temporary
+MCP, Central Auth or refresh error preserves the grant. For follow-ups, the
+bot keeps prior user questions and fetches MCP results using current access. Send
 `disconnect pardis` to revoke MCP's session and remove its local credentials.
 If revocation is unavailable, retry when the issuer recovers.

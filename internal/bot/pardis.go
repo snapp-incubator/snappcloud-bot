@@ -8,7 +8,6 @@ import (
 	"github.com/snapp-incubator/snappcloud-bot/internal/botoauth"
 	"github.com/snapp-incubator/snappcloud-bot/internal/brain"
 	"github.com/snapp-incubator/snappcloud-bot/internal/mattermost"
-	"github.com/snapp-incubator/snappcloud-bot/internal/mcp"
 )
 
 type Pardis struct {
@@ -28,16 +27,14 @@ func (s *Service) pardisDM(ctx context.Context, p mattermost.Post, user mattermo
 		return nil
 	}
 	service := s.pardis
+	key := "pardis-user-intent:" + convKeyFor(user.ID, p)
 	switch strings.ToLower(strings.TrimSpace(query)) {
 	case "connect pardis":
-		login, err := service.Links.Start(ctx, user.ID, user.Email)
-		if err != nil {
-			s.replyTo(ctx, p, "Pardis sign-in is temporarily unavailable. Try again shortly.")
-			return nil
-		}
-		s.replyTo(ctx, p, "Sign in to Pardis with your work account: "+login)
+		s.conv.forget(key)
+		s.replyTo(ctx, p, "Sign in to Pardis with your work account: "+service.Links.Start(user.ID, user.Email))
 		return nil
 	case "disconnect pardis":
+		s.conv.forget(key)
 		if err := service.Links.Disconnect(ctx, user.ID); err != nil {
 			s.replyTo(ctx, p, "Could not confirm Pardis revocation. Retry disconnect pardis.")
 			return nil
@@ -47,6 +44,7 @@ func (s *Service) pardisDM(ctx context.Context, p mattermost.Post, user mattermo
 	}
 	token, err := service.Links.Token(ctx, user.ID)
 	if errors.Is(err, botoauth.ErrUnlinked) {
+		s.conv.forget(key)
 		s.replyTo(ctx, p, "Send `connect pardis` to link your account.")
 		return nil
 	}
@@ -55,9 +53,8 @@ func (s *Service) pardisDM(ctx context.Context, p mattermost.Post, user mattermo
 		return nil
 	}
 	if err = service.Verify(ctx, token, user.Email); err != nil {
-		if errors.Is(err, mcp.ErrCredentialRefused) {
-			_ = service.Links.Invalidate(user.ID)
-			s.replyTo(ctx, p, "Your Pardis session expired or was revoked. Send `connect pardis` to sign in again.")
+		if errors.Is(err, brain.ErrPardisUnauthorized) {
+			s.pardisExpired(ctx, p, user.ID, token, key)
 			return nil
 		}
 		if errors.Is(err, brain.ErrIdentityMismatch) {
@@ -67,9 +64,12 @@ func (s *Service) pardisDM(ctx context.Context, p mattermost.Post, user mattermo
 		s.replyTo(ctx, p, "Pardis is temporarily unavailable. Your connection is preserved; try again shortly.")
 		return nil
 	}
-	key := convKeyFor(user.ID, p)
 	history := s.conv.get(key)
 	result, err := service.Answer(ctx, token, user.Email, query, history, id)
+	if errors.Is(err, brain.ErrPardisUnauthorized) {
+		s.pardisExpired(ctx, p, user.ID, token, key)
+		return nil
+	}
 	if err != nil {
 		s.replyTo(ctx, p, msgAgentError)
 		return nil
@@ -79,7 +79,18 @@ func (s *Service) pardisDM(ctx context.Context, p mattermost.Post, user mattermo
 		s.replyTo(ctx, p, msgEmptyAnswer)
 		return nil
 	}
-	s.conv.put(key, appendTranscript(history, query, clean))
+	// Keep the user's questions for follow-ups. Fetch authorized data again on
+	// each turn so a role change cannot expose saved MCP results.
+	s.conv.put(key, trimTranscript(history+"\nUser: "+query))
 	s.replyTo(ctx, p, clean)
 	return nil
+}
+
+func (s *Service) pardisExpired(ctx context.Context, p mattermost.Post, userID, token, historyKey string) {
+	s.conv.forget(historyKey)
+	if err := s.pardis.Links.Invalidate(userID, token); err != nil {
+		s.replyTo(ctx, p, "Pardis could not clear the rejected session. Try again shortly.")
+		return
+	}
+	s.replyTo(ctx, p, "Pardis rejected your session. Retry your request or send `connect pardis` to sign in again.")
 }

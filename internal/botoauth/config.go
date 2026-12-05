@@ -2,9 +2,12 @@
 package botoauth
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -26,19 +29,29 @@ type Outgoing struct {
 	CallbackURL string `yaml:"callbackURL"`
 	StoreDir    string `yaml:"storeDir"`
 	CAFile      string `yaml:"caFile"`
-	// External selects direct public HTTPS transport for a non-co-located MCP.
-	External bool `yaml:"external"`
 }
 
-const coLocatedMCP = "mcp:8000"
-
-// Endpoint is fixed inside the shared Compose network. The public Resource is
-// still the OAuth audience, metadata issuer and browser-facing MCP origin.
-func (o Outgoing) Endpoint() string {
-	if o.External {
-		return o.Resource
+// Transport is shared by Pardis OAuth and MCP requests. The configured private
+// HTTPS endpoint is reached directly, using the system roots and optional CA.
+func (o Outgoing) Transport() (*http.Transport, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	if o.CAFile == "" {
+		return transport, nil
 	}
-	return "http://" + coLocatedMCP + "/mcp"
+	pem, err := os.ReadFile(o.CAFile)
+	if err != nil {
+		return nil, err
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, err
+	}
+	if !roots.AppendCertsFromPEM(pem) {
+		return nil, errors.New("no Pardis CA certificates found")
+	}
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	return transport, nil
 }
 
 func httpsURL(s string) bool {
@@ -74,7 +87,7 @@ func (o Incoming) Validate() error {
 func (o Outgoing) Validate() error {
 	u, err := url.Parse(o.CallbackURL)
 	r, resourceErr := url.Parse(o.Resource)
-	if resourceErr != nil || err != nil || !httpsURL(o.Resource) || r.Path != "/mcp" || !httpsURL(o.CallbackURL) || u.Path != "/oauth/callback" || !strings.HasPrefix(o.StoreDir, "/") {
+	if resourceErr != nil || err != nil || !httpsURL(o.Resource) || r.EscapedPath() != "/mcp" || r.ForceQuery || !httpsURL(o.CallbackURL) || u.EscapedPath() != "/oauth/callback" || u.ForceQuery || !filepath.IsAbs(o.StoreDir) {
 		return errors.New("invalid Pardis OAuth resource, HTTPS callback or absolute storage directory")
 	}
 	if o.CAFile != "" && !filepath.IsAbs(o.CAFile) {

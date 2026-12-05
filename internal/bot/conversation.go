@@ -71,6 +71,15 @@ func (c *convStore) put(key, id string) {
 	metrics.ActiveConversations.Set(float64(n))
 }
 
+func (c *convStore) forget(key string) {
+	c.mu.Lock()
+	delete(c.m, key)
+	c.dirty = true
+	n := len(c.m)
+	c.mu.Unlock()
+	metrics.ActiveConversations.Set(float64(n))
+}
+
 // StartSweeper evicts expired entries and flushes the store to disk until ctx is
 // cancelled, then does a final flush.
 func (c *convStore) StartSweeper(ctx context.Context) {

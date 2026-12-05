@@ -15,10 +15,15 @@ import (
 	"golang.org/x/oauth2"
 )
 
+type oauthBinding struct {
+	ClientID    string `json:"client_id"`
+	Resource    string `json:"resource"`
+	CallbackURL string `json:"callback_url"`
+}
+
 type storedGrant struct {
-	ClientID string        `json:"client_id"`
-	Token    *oauth2.Token `json:"token"`
-	Version  string        `json:"version"`
+	Binding oauthBinding  `json:"binding"`
+	Token   *oauth2.Token `json:"token"`
 }
 
 type tokenStore struct {

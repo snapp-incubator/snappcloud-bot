@@ -3,8 +3,6 @@ package botoauth
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,7 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,7 +40,7 @@ type Links struct {
 	verify    func(context.Context, string, string) error
 }
 
-func NewLinks(ctx context.Context, cfg Outgoing, key string, verify func(context.Context, string, string) error) (*Links, error) {
+func NewLinks(ctx context.Context, cfg Outgoing, key string, transport *http.Transport, verify func(context.Context, string, string) error) (*Links, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -50,26 +48,7 @@ func NewLinks(ctx context.Context, cfg Outgoing, key string, verify func(context
 	if err != nil {
 		return nil, err
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if cfg.CAFile != "" {
-		pem, err := os.ReadFile(cfg.CAFile)
-		if err != nil {
-			return nil, err
-		}
-		roots, err := x509.SystemCertPool()
-		if err != nil {
-			return nil, err
-		}
-		if !roots.AppendCertsFromPEM(pem) {
-			return nil, errors.New("no Pardis CA certificates found")
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	}
-	var oauthTransport http.RoundTripper = transport
-	if !cfg.External {
-		oauthTransport = internalTransport{base: transport, host: coLocatedMCP}
-	}
-	httpClient := &http.Client{Timeout: 15 * time.Second, Transport: oauthTransport, CheckRedirect: noRedirect}
+	httpClient := &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: noRedirect}
 	links := &Links{cfg: cfg, pending: map[string]pending{}, store: store, http: httpClient, verify: verify}
 	metadata, err := discover(ctx, httpClient, cfg)
 	if err != nil {
@@ -85,7 +64,7 @@ func NewLinks(ctx context.Context, cfg Outgoing, key string, verify func(context
 	return links, nil
 }
 
-type oauthMetadata struct{ Authorization, Token, Revocation string }
+type oauthMetadata struct{ Authorization, Token, Revocation, Registration string }
 type metadataDocument struct {
 	Issuer        string   `json:"issuer"`
 	Authorization string   `json:"authorization_endpoint"`
@@ -95,66 +74,56 @@ type metadataDocument struct {
 	PKCE          []string `json:"code_challenge_methods_supported"`
 }
 
-// internalTransport routes only OAuth server traffic through the private
-// Compose network. The public HTTPS resource and authorize URL are unchanged.
-type internalTransport struct {
-	base http.RoundTripper
-	host string
-}
-
-func (t internalTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	clone := request.Clone(request.Context())
-	target := *request.URL
-	target.Scheme = "http"
-	target.Host = t.host
-	clone.URL = &target
-	return t.base.RoundTrip(clone)
+type protectedResource struct {
+	Resource string   `json:"resource"`
+	Issuers  []string `json:"authorization_servers"`
 }
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-func oauthMetadataURL(cfg Outgoing) string {
-	u, _ := url.Parse(cfg.Resource)
-	u.Path = "/.well-known/oauth-authorization-server"
-	return u.String()
-}
-
 func discover(ctx context.Context, httpClient *http.Client, cfg Outgoing) (*oauthMetadata, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, oauthMetadataURL(cfg), nil)
-	if err != nil {
+	resource, _ := url.Parse(cfg.Resource)
+	origin := resource.Scheme + "://" + resource.Host
+	var protected protectedResource
+	if err := fetchMetadata(ctx, httpClient, origin+"/.well-known/oauth-protected-resource/mcp", &protected); err != nil {
 		return nil, err
 	}
-	response, err := httpClient.Do(request)
-	if err != nil {
-		return nil, ErrTemporary
+	if protected.Resource != cfg.Resource || (!slices.Contains(protected.Issuers, origin) && !slices.Contains(protected.Issuers, origin+"/")) {
+		return nil, errors.New("MCP OAuth discovery does not match the configured resource and issuer")
 	}
 	var doc metadataDocument
-	if readOAuthResponse(response, &doc) != nil {
-		return nil, ErrTemporary
+	if err := fetchMetadata(ctx, httpClient, origin+"/.well-known/oauth-authorization-server", &doc); err != nil {
+		return nil, err
 	}
-	resource, _ := url.Parse(cfg.Resource)
-	for rawEndpoint, expected := range map[string]string{doc.Authorization: "/authorize", doc.Token: "/token", doc.Revocation: "/revoke", doc.Registration: "/register"} {
-		u, err := url.Parse(rawEndpoint)
-		if err != nil || u.Scheme != resource.Scheme || u.Host != resource.Host || u.Path != expected || u.User != nil || u.RawQuery != "" {
+	if doc.Issuer != origin && doc.Issuer != origin+"/" {
+		return nil, errors.New("MCP OAuth issuer mismatch")
+	}
+	for _, endpoint := range []struct{ url, path string }{
+		{doc.Authorization, "/authorize"},
+		{doc.Token, "/token"},
+		{doc.Revocation, "/revoke"},
+		{doc.Registration, "/register"},
+	} {
+		if endpoint.url != origin+endpoint.path {
 			return nil, errors.New("MCP OAuth endpoint does not match configured resource")
 		}
 	}
-	if doc.Issuer != resource.Scheme+"://"+resource.Host+"/" && doc.Issuer != resource.Scheme+"://"+resource.Host {
-		return nil, errors.New("MCP OAuth issuer mismatch")
-	}
-	if !contains(doc.PKCE, "S256") {
+	if !slices.Contains(doc.PKCE, "S256") {
 		return nil, errors.New("MCP does not support PKCE S256")
 	}
-	return &oauthMetadata{Authorization: doc.Authorization, Token: doc.Token, Revocation: doc.Revocation}, nil
+	return &oauthMetadata{Authorization: doc.Authorization, Token: doc.Token, Revocation: doc.Revocation, Registration: doc.Registration}, nil
 }
 
-func contains(list []string, value string) bool {
-	for _, item := range list {
-		if item == value {
-			return true
-		}
+func fetchMetadata(ctx context.Context, httpClient *http.Client, endpoint string, out any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
 	}
-	return false
+	response, err := httpClient.Do(request)
+	if err != nil || readOAuthResponse(response, out) != nil {
+		return ErrTemporary
+	}
+	return nil
 }
 
 func readOAuthResponse(response *http.Response, out any) error {
@@ -166,20 +135,17 @@ func readOAuthResponse(response *http.Response, out any) error {
 }
 
 func (l *Links) registerClient(ctx context.Context, metadata *oauthMetadata) (string, error) {
-	const registrationPath = "/.oauth-registration"
-	var record struct {
-		ClientID string `json:"client_id"`
-	}
-	if err := l.store.read(registrationPath, "registration", &record); err == nil && record.ClientID != "" {
-		return record.ClientID, nil
-	}
-	registrationURL, err := url.Parse(metadata.Token)
-	if err != nil {
+	const registrationPath = ".oauth-registration"
+	var record oauthBinding
+	err := l.store.read(registrationPath, "registration", &record)
+	if err != nil && !errors.Is(err, ErrUnlinked) {
 		return "", err
 	}
-	registrationURL.Path = "/register"
+	if record.ClientID != "" && record.Resource == l.cfg.Resource && record.CallbackURL == l.cfg.CallbackURL {
+		return record.ClientID, nil
+	}
 	body := strings.NewReader(fmt.Sprintf(`{"client_name":"Pardis Mattermost Bot","redirect_uris":[%q],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"],"scope":"mcp:tools"}`, l.cfg.CallbackURL))
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, registrationURL.String(), body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, metadata.Registration, body)
 	if err != nil {
 		return "", err
 	}
@@ -188,9 +154,12 @@ func (l *Links) registerClient(ctx context.Context, metadata *oauthMetadata) (st
 	if err != nil {
 		return "", fmt.Errorf("MCP registration: %w", err)
 	}
-	if readOAuthResponse(response, &record) != nil || record.ClientID == "" {
+	record.ClientID = ""
+	if err := readOAuthResponse(response, &record); err != nil || record.ClientID == "" {
 		return "", errors.New("MCP dynamic client registration failed")
 	}
+	record.Resource = l.cfg.Resource
+	record.CallbackURL = l.cfg.CallbackURL
 	if err := l.store.write(registrationPath, "registration", record); err != nil {
 		return "", err
 	}
@@ -202,28 +171,27 @@ func (l *Links) accountLock(user string) *sync.Mutex {
 	return &l.accounts[int(h[0])%len(l.accounts)]
 }
 
-func stateKey(state string) string  { return "login-" + hex.EncodeToString(sha256Sum(state)) }
-func sha256Sum(value string) []byte { sum := sha256.Sum256([]byte(value)); return sum[:] }
+// clearPendingLocked removes superseded and expired login attempts. The caller
+// holds pendingMu and the account lock for user.
+func (l *Links) clearPendingLocked(user string) {
+	now := time.Now()
+	for state, attempt := range l.pending {
+		if attempt.User == user || !now.Before(attempt.Expires) {
+			delete(l.pending, state)
+		}
+	}
+}
 
-func (l *Links) Start(ctx context.Context, user, email string) (string, error) {
+func (l *Links) Start(user, email string) string {
 	lock := l.accountLock(user)
 	lock.Lock()
 	defer lock.Unlock()
 	state, verifier := randomToken(), oauth2.GenerateVerifier()
-	record := pending{User: user, Email: email, Verifier: verifier, Expires: time.Now().Add(5 * time.Minute)}
 	l.pendingMu.Lock()
-	for key, previous := range l.pending {
-		if previous.User == user || time.Now().After(previous.Expires) {
-			delete(l.pending, key)
-			_ = l.store.delete(key)
-		}
-	}
-	l.pending[state] = record
+	l.clearPendingLocked(user)
+	l.pending[state] = pending{User: user, Email: email, Verifier: verifier, Expires: time.Now().Add(5 * time.Minute)}
 	l.pendingMu.Unlock()
-	if err := l.store.write(stateKey(state), state, record); err != nil {
-		return "", err
-	}
-	return l.oauth.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("resource", l.cfg.Resource)), nil
+	return l.oauth.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("resource", l.cfg.Resource))
 }
 
 func (l *Links) Callback(w http.ResponseWriter, r *http.Request) {
@@ -235,13 +203,6 @@ func (l *Links) Callback(w http.ResponseWriter, r *http.Request) {
 	record, exists := l.pending[state]
 	l.pendingMu.Unlock()
 	if !exists {
-		if err := l.store.read(stateKey(state), state, &record); err != nil {
-			exists = false
-		} else {
-			exists = true
-		}
-	}
-	if !exists || record.User == "" || record.Email == "" || code == "" || state == "" || time.Now().After(record.Expires) || r.URL.Query().Get("error") != "" {
 		http.Error(w, "Login expired or declined. Start again in your bot DM.", http.StatusBadRequest)
 		return
 	}
@@ -249,9 +210,13 @@ func (l *Links) Callback(w http.ResponseWriter, r *http.Request) {
 	lock.Lock()
 	defer lock.Unlock()
 	l.pendingMu.Lock()
+	record, exists = l.pending[state]
 	delete(l.pending, state)
 	l.pendingMu.Unlock()
-	_ = l.store.delete(stateKey(state))
+	if !exists || record.User == "" || record.Email == "" || code == "" || !time.Now().Before(record.Expires) || r.URL.Query().Get("error") != "" {
+		http.Error(w, "Login expired or declined. Start again in your bot DM.", http.StatusBadRequest)
+		return
+	}
 	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, l.http)
 	token, err := l.oauth.Exchange(ctx, code, oauth2.VerifierOption(record.Verifier), oauth2.SetAuthURLParam("resource", l.cfg.Resource))
 	if err != nil || token.RefreshToken == "" || !token.Valid() || token.Expiry.IsZero() {
@@ -259,14 +224,18 @@ func (l *Links) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := l.verify(ctx, token.AccessToken, record.Email); err != nil {
-		http.Error(w, "This account does not match your Mattermost identity.", http.StatusForbidden)
+		http.Error(w, "Could not verify the Pardis identity. Use your matching work account or retry.", http.StatusForbidden)
 		return
 	}
-	if err := l.store.write(userFileKey(record.User), record.User, storedGrant{ClientID: l.oauth.ClientID, Token: token, Version: randomToken()}); err != nil {
+	if err := l.store.write(userFileKey(record.User), record.User, storedGrant{Binding: l.binding(), Token: token}); err != nil {
 		http.Error(w, "Could not save Pardis session.", http.StatusInternalServerError)
 		return
 	}
 	_, _ = w.Write([]byte("Pardis connected. Return to your bot DM."))
+}
+
+func (l *Links) binding() oauthBinding {
+	return oauthBinding{ClientID: l.oauth.ClientID, Resource: l.cfg.Resource, CallbackURL: l.cfg.CallbackURL}
 }
 
 func userFileKey(user string) string {
@@ -282,18 +251,22 @@ func (l *Links) Token(ctx context.Context, user string) (string, error) {
 	if err := l.store.read(userFileKey(user), user, &record); err != nil {
 		return "", err
 	}
-	if record.Token != nil && record.Token.Valid() {
-		return record.Token.AccessToken, nil
-	}
-	if record.Token == nil || record.Token.RefreshToken == "" || record.ClientID != l.oauth.ClientID {
+	if record.Binding != l.binding() || record.Token == nil {
 		return "", ErrUnlinked
 	}
-	config := *l.oauth
-	config.ClientID = record.ClientID
-	refreshed, err := config.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, l.http), record.Token).Token()
+	if record.Token.Valid() && !record.Token.Expiry.IsZero() {
+		return record.Token.AccessToken, nil
+	}
+	if record.Token.RefreshToken == "" {
+		return "", ErrUnlinked
+	}
+	refreshed, err := l.oauth.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, l.http), record.Token).Token()
 	if err != nil {
 		var oauthError *oauth2.RetrieveError
-		if errors.As(err, &oauthError) && oauthError.ErrorCode == "invalid_grant" {
+		if errors.As(err, &oauthError) && oauthError.ErrorCode == "invalid_grant" && oauthError.Response != nil && oauthError.Response.StatusCode == http.StatusBadRequest {
+			if err := l.store.delete(userFileKey(user)); err != nil {
+				return "", err
+			}
 			return "", ErrUnlinked
 		}
 		return "", ErrTemporary
@@ -301,20 +274,15 @@ func (l *Links) Token(ctx context.Context, user string) (string, error) {
 	if refreshed.RefreshToken == "" || !refreshed.Valid() || refreshed.Expiry.IsZero() {
 		return "", ErrTemporary
 	}
-	if err := l.store.write(userFileKey(user), user, storedGrant{ClientID: record.ClientID, Token: refreshed, Version: randomToken()}); err != nil {
+	record.Token = refreshed
+	if err := l.store.write(userFileKey(user), user, record); err != nil {
 		return "", err
 	}
 	return refreshed.AccessToken, nil
 }
 
-func (l *Links) Invalidate(user string) error {
-	lock := l.accountLock(user)
-	lock.Lock()
-	defer lock.Unlock()
-	return l.store.delete(userFileKey(user))
-}
-
-func (l *Links) Disconnect(ctx context.Context, user string) error {
+// Invalidate removes the grant only if it still holds the rejected token.
+func (l *Links) Invalidate(user, rejectedToken string) error {
 	lock := l.accountLock(user)
 	lock.Lock()
 	defer lock.Unlock()
@@ -324,14 +292,33 @@ func (l *Links) Disconnect(ctx context.Context, user string) error {
 	} else if err != nil {
 		return err
 	}
-	if record.Token == nil {
-		return ErrTemporary
+	if record.Binding == l.binding() && record.Token != nil && record.Token.AccessToken == rejectedToken {
+		return l.store.delete(userFileKey(user))
+	}
+	return nil
+}
+
+func (l *Links) Disconnect(ctx context.Context, user string) error {
+	lock := l.accountLock(user)
+	lock.Lock()
+	defer lock.Unlock()
+	l.pendingMu.Lock()
+	l.clearPendingLocked(user)
+	l.pendingMu.Unlock()
+	var record storedGrant
+	if err := l.store.read(userFileKey(user), user, &record); errors.Is(err, ErrUnlinked) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if record.Binding != l.binding() || record.Token == nil {
+		return l.store.delete(userFileKey(user))
 	}
 	token, hint := record.Token.RefreshToken, "refresh_token"
 	if token == "" {
 		token, hint = record.Token.AccessToken, "access_token"
 	}
-	form := url.Values{"token": {token}, "token_type_hint": {hint}, "client_id": {record.ClientID}}
+	form := url.Values{"token": {token}, "token_type_hint": {hint}, "client_id": {record.Binding.ClientID}}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, l.revokeURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
