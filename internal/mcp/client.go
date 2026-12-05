@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/snapp-incubator/snappcloud-bot/internal/identity"
@@ -26,15 +27,18 @@ type Client struct {
 	url            string
 	authHeader     string // full Authorization header value ("" = none)
 	selfAuthorized bool   // identity-aware server: forward X-Remote-User, tools self-authorize
-	unscoped       bool   // results shared by every authorized user: no scoping, no filtering
+	delegated      bool
+	unscoped       bool // results shared by every authorized user: no scoping, no filtering
 	// allow, when non-empty, is the only set of tools this server may expose.
 	allow map[string]bool
 	http  *http.Client
 
-	mu        sync.Mutex
-	sessionID string
-	initDone  bool
-	nextID    int
+	mu           sync.Mutex
+	sessionID    string
+	instructions string
+	initDone     bool
+	nextID       int
+	unauthorized atomic.Bool
 }
 
 // New builds a client. authHeader is the full Authorization value ("" = none).
@@ -69,6 +73,16 @@ var (
 // URL is the server's endpoint, for logs: the mux names servers by cluster and
 // position, which does not say which server it was.
 func (c *Client) URL() string { return c.url }
+
+// InstructionsContext returns MCP-authored workflow guidance from initialization.
+func (c *Client) InstructionsContext(ctx context.Context) (string, error) {
+	if err := c.ensureInit(ctx); err != nil {
+		return "", err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.instructions, nil
+}
 
 // Allowed reports whether a tool may be used. An empty allow-list means every
 // tool the server advertises.
@@ -115,7 +129,7 @@ func (c *Client) ensureInit(ctx context.Context) error {
 	if done {
 		return nil
 	}
-	_, err := c.call(ctx, "initialize", map[string]any{
+	result, err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion": protocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "snappcloud-bot", "version": "1"},
@@ -125,7 +139,16 @@ func (c *Client) ensureInit(ctx context.Context) error {
 	}
 	// Fire-and-forget the initialized notification (no id, no response expected).
 	_ = c.notify(ctx, "notifications/initialized")
+	var initialized struct {
+		Instructions string `json:"instructions"`
+	}
+	if c.delegated && len(result) > 0 {
+		if err := json.Unmarshal(result, &initialized); err != nil {
+			return fmt.Errorf("initialize response: %w", err)
+		}
+	}
 	c.mu.Lock()
+	c.instructions = initialized.Instructions
 	c.initDone = true
 	c.mu.Unlock()
 	return nil
@@ -196,7 +219,8 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
-		IsError bool `json:"isError"`
+		IsError           bool            `json:"isError"`
+		StructuredContent json.RawMessage `json:"structuredContent"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return "", fmt.Errorf("decode tool result: %w", err)
@@ -209,6 +233,9 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 	}
 	if out.IsError {
 		return "", fmt.Errorf("tool reported error: %s", b.String())
+	}
+	if c.delegated && b.Len() == 0 && len(out.StructuredContent) > 0 {
+		return string(out.StructuredContent), nil
 	}
 	return b.String(), nil
 }
@@ -257,6 +284,9 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			if c.authHeader == "" {
 				return nil, fmt.Errorf("%w: %w", ErrNoCredential, err)
+			}
+			if c.delegated && resp.StatusCode == http.StatusUnauthorized {
+				c.unauthorized.Store(true)
 			}
 			return nil, fmt.Errorf("%w: %w", ErrCredentialRefused, err)
 		}
@@ -407,8 +437,15 @@ func decodeSSE(r io.Reader, id int) (*rpcResponse, error) {
 }
 
 // NewDelegated limits a user credential to its configured resource endpoint.
-func NewDelegated(resource, token string, timeout time.Duration, tools ...string) *Client {
+func NewDelegated(resource, token string, transport *http.Transport, timeout time.Duration, tools ...string) *Client {
 	c := New(resource, "Bearer "+token, false, timeout, tools...)
+	c.delegated = true
+	if transport != nil {
+		c.http.Transport = transport
+	}
 	c.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return c
 }
+
+// Unauthorized reports whether MCP rejected the credential with HTTP 401.
+func (c *Client) Unauthorized() bool { return c.unauthorized.Load() }

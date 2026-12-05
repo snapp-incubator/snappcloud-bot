@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -65,5 +67,64 @@ func TestOtherStatusesAreNotCredentialVerdicts(t *testing.T) {
 			t.Errorf("http %d classified as a credential problem: %v", code, err)
 		}
 		srv.Close()
+	}
+}
+
+func TestDelegatedMCPUsesOneTrustedOrigin(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("delegated MCP followed a redirect")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(other.Close)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer opaque-grant" {
+			t.Error("delegated MCP request lost its grant")
+		}
+		var rpc struct {
+			Method string
+			Params struct{ Name string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&rpc); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch rpc.Method {
+		case "initialize":
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"instructions":"Use current access"}}`)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			switch rpc.Params.Name {
+			case "whoami":
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"email":"alice@example.test"}}}`)
+			case "denied":
+				w.WriteHeader(http.StatusForbidden)
+			case "expired":
+				w.WriteHeader(http.StatusUnauthorized)
+			case "redirect":
+				http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	ctx := context.Background()
+	transport := server.Client().Transport.(*http.Transport)
+	client := NewDelegated(server.URL, "opaque-grant", transport, time.Second)
+	if value, err := client.InstructionsContext(ctx); err != nil || value != "Use current access" {
+		t.Fatalf("unexpected MCP instructions: %q, %v", value, err)
+	}
+	if value, err := client.CallTool(ctx, "whoami", nil); err != nil || value != `{"email":"alice@example.test"}` {
+		t.Fatalf("unexpected structured identity: %q, %v", value, err)
+	}
+	if _, err := client.CallTool(ctx, "denied", nil); !errors.Is(err, ErrCredentialRefused) || client.Unauthorized() {
+		t.Fatalf("403 was treated as expired: %v", err)
+	}
+	if _, err := client.CallTool(ctx, "redirect", nil); err == nil || client.Unauthorized() {
+		t.Fatalf("redirect was accepted or invalidated the grant: %v", err)
+	}
+	if _, err := client.CallTool(ctx, "expired", nil); !errors.Is(err, ErrCredentialRefused) || !client.Unauthorized() {
+		t.Fatalf("401 did not record credential rejection: %v", err)
 	}
 }
