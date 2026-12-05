@@ -30,6 +30,7 @@ type oauthTestServer struct {
 	refresh       string
 	challenge     string
 	failToken     atomic.Bool
+	failRevoke    atomic.Bool
 }
 
 func newOAuthTestServer(t *testing.T) *oauthTestServer {
@@ -96,6 +97,10 @@ func newOAuthTestServer(t *testing.T) *oauthTestServer {
 			}
 			oauthTestJSON(w, http.StatusOK, map[string]any{"access_token": "opaque-access", "refresh_token": m.refresh, "token_type": "Bearer", "expires_in": 3600})
 		case "/revoke":
+			if m.failRevoke.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			m.revocations.Add(1)
 			if r.PostFormValue("token") != m.refresh || r.PostFormValue("client_id") != "mattermost-client" {
 				t.Error("wrong revocation")
@@ -176,6 +181,14 @@ func TestMCPOAuthLifecycle(t *testing.T) {
 	if err != nil || strings.Contains(string(plain), "opaque-access") {
 		t.Fatal("stored token was plaintext")
 	}
+	server.failRevoke.Store(true)
+	if err := restarted.Disconnect(context.Background(), "alice"); !errors.Is(err, ErrTemporary) {
+		t.Fatal("expected a retryable revocation failure", err)
+	}
+	if token, err := restarted.Token(context.Background(), "alice"); err != nil || token != "opaque-access" {
+		t.Fatal("temporary revocation failure discarded the grant", err)
+	}
+	server.failRevoke.Store(false)
 	if err := restarted.Disconnect(context.Background(), "alice"); err != nil {
 		t.Fatal(err)
 	}
@@ -298,5 +311,103 @@ func TestMCPRefreshRotationAndFailure(t *testing.T) {
 	var persisted storedGrant
 	if err := links.store.read(key, "alice", &persisted); err != nil || persisted.Token.RefreshToken != server.refresh {
 		t.Fatal("transient refresh removed stored grant")
+	}
+	server.failToken.Store(false)
+	persisted.Token.RefreshToken = "revoked"
+	if err := links.store.write(key, "alice", persisted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := links.Token(context.Background(), "alice"); !errors.Is(err, ErrUnlinked) {
+		t.Fatalf("revoked refresh grant was not cleared: %v", err)
+	}
+	if err := links.store.read(key, "alice", &persisted); !errors.Is(err, ErrUnlinked) {
+		t.Fatal("terminal OAuth rejection left the grant on disk", err)
+	}
+
+}
+
+func TestMCPRejectsMismatchedOAuthDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, change, want string
+	}{
+		{"resource", "resource", "does not match the configured resource"},
+		{"issuer", "issuer", "issuer mismatch"},
+		{"authorization collides with token endpoint", "authorization_endpoint", "endpoint does not match"},
+		{"PKCE S256 unavailable", "code_challenge_methods_supported", "does not support PKCE S256"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				origin := "https://" + r.Host
+				switch r.URL.Path {
+				case "/.well-known/oauth-protected-resource/mcp":
+					resource := origin + "/mcp"
+					if tc.change == "resource" {
+						resource = origin + "/different"
+					}
+					oauthTestJSON(w, http.StatusOK, map[string]any{"resource": resource, "authorization_servers": []string{origin}})
+				case "/.well-known/oauth-authorization-server":
+					doc := map[string]any{
+						"issuer": origin, "authorization_endpoint": origin + "/authorize", "token_endpoint": origin + "/token",
+						"revocation_endpoint": origin + "/revoke", "registration_endpoint": origin + "/register",
+						"code_challenge_methods_supported": []string{"S256"},
+					}
+					switch tc.change {
+					case "issuer":
+						doc[tc.change] = "https://different.example.test"
+					case "authorization_endpoint":
+						doc[tc.change] = doc["token_endpoint"]
+					case "code_challenge_methods_supported":
+						doc[tc.change] = []string{"plain"}
+					}
+					oauthTestJSON(w, http.StatusOK, doc)
+				default:
+					t.Error("client used mismatched metadata")
+				}
+			}))
+			t.Cleanup(server.Close)
+			_, err := discover(context.Background(), server.Client(), Outgoing{Resource: server.URL + "/mcp"})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("discovery error: %v", err)
+			}
+		})
+	}
+}
+
+func TestPardisOutgoingValidatesCredentialDestinations(t *testing.T) {
+	cfg := Outgoing{
+		Resource: "https://mcp.example.test/mcp", CallbackURL: "https://bot.example.test/oauth/callback",
+		StoreDir: t.TempDir(),
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cases := []Outgoing{
+		{Resource: "http://mcp.example.test/mcp", CallbackURL: cfg.CallbackURL, StoreDir: cfg.StoreDir},
+		{Resource: cfg.Resource, CallbackURL: cfg.CallbackURL + "?code=old", StoreDir: cfg.StoreDir},
+		{Resource: cfg.Resource, CallbackURL: cfg.CallbackURL, StoreDir: "relative-store"},
+		{Resource: cfg.Resource, CallbackURL: cfg.CallbackURL, StoreDir: cfg.StoreDir, CAFile: "relative-ca"},
+	}
+	for i, invalid := range cases {
+		if err := invalid.Validate(); err == nil {
+			t.Errorf("unsafe OAuth configuration %d accepted", i)
+		}
+	}
+	transport, err := cfg.Transport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport.CloseIdleConnections()
+	if transport.Proxy != nil {
+		t.Error("Pardis transport must reach the private origin directly")
+	}
+	cfg.CAFile = filepath.Join(cfg.StoreDir, "missing-ca.pem")
+	if _, err := cfg.Transport(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing CA was ignored: %v", err)
+	}
+	if err := os.WriteFile(cfg.CAFile, []byte("not a certificate"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Transport(); err == nil {
+		t.Fatal("malformed CA was ignored")
 	}
 }
