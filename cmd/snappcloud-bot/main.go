@@ -9,7 +9,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"github.com/snapp-incubator/snappcloud-bot/internal/botoauth"
 	"log/slog"
 	"net/http"
 	"os"
@@ -28,6 +27,7 @@ import (
 	"github.com/snapp-incubator/snappcloud-bot/internal/authzclient"
 	"github.com/snapp-incubator/snappcloud-bot/internal/bestpractice"
 	"github.com/snapp-incubator/snappcloud-bot/internal/bot"
+	"github.com/snapp-incubator/snappcloud-bot/internal/botoauth"
 	"github.com/snapp-incubator/snappcloud-bot/internal/brain"
 	"github.com/snapp-incubator/snappcloud-bot/internal/config"
 	"github.com/snapp-incubator/snappcloud-bot/internal/llm"
@@ -285,18 +285,24 @@ func run(configPath, addr string, log *slog.Logger) error {
 		Reports:         reportOpts,
 	}, log)
 	if o := cfg.Pardis; o != nil {
-		verify := func(ctx context.Context, token, email string) error {
-			return brain.VerifyPardis(ctx, o.Resource, token, email)
+		transport, err := o.Transport()
+		if err != nil {
+			return err
 		}
-		links, err := botoauth.NewLinks(*o, os.Getenv("PARDIS_OAUTH_CLIENT_SECRET"), os.Getenv("PARDIS_OAUTH_STORAGE_KEY"), verify)
+		defer transport.CloseIdleConnections()
+		verify := func(ctx context.Context, token, email string) error {
+			return brain.VerifyPardis(ctx, transport, o.Resource, token, email)
+		}
+		links, err := botoauth.NewLinks(ctx, *o, os.Getenv("PARDIS_OAUTH_STORAGE_KEY"), transport, verify)
 		if err != nil {
 			return err
 		}
 		svc.SetPardis(&bot.Pardis{Links: links, Verify: verify, Answer: func(ctx context.Context, token, user, question, history, reqID string) (string, error) {
-			return theBrain.AnswerPardis(ctx, o.Resource, token, user, question, history, reqID)
+			return theBrain.AnswerPardis(ctx, transport, o.Resource, token, user, question, history, reqID)
 		}})
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /oauth/callback", links.Callback)
+		mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 		go serveAPI(ctx, cfg.API.Addr, mux, time.Minute, log)
 	}
 	go svc.StartSweeper(ctx)

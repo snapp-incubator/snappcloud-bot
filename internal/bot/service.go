@@ -324,7 +324,10 @@ func threadRootOf(p mattermost.Post) string {
 // appendTranscript grows the per-thread memory transcript, trimmed to the last
 // maxTranscriptRunes runes so it stays bounded.
 func appendTranscript(history, query, answer string) string {
-	t := history + "\nUser: " + query + "\nAssistant: " + answer
+	return trimTranscript(history + "\nUser: " + query + "\nAssistant: " + answer)
+}
+
+func trimTranscript(t string) string {
 	t = strings.TrimSpace(t)
 	r := []rune(t)
 	if len(r) > maxTranscriptRunes {
