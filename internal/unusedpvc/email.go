@@ -1,6 +1,7 @@
 package unusedpvc
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"html/template"
@@ -24,6 +25,23 @@ var emailTemplate = template.Must(template.New("unused-pvc-email").Parse(`<!doct
 <p>SnappCloud</p>
 </body></html>
 `))
+
+// SendTestEmail sends the report template with sample claims to a single address.
+func SendTestEmail(ctx context.Context, smtp sender, to string) error {
+	message := noticeMessage("example-cluster", "example", []string{to}, []claim{
+		{Namespace: "example-prod", Name: "old-cache"},
+		{Namespace: "example-staging", Name: "data-postgres-0", ScaledBy: []string{"StatefulSet/postgres"}},
+	})
+	message.Subject = "[TEST] " + message.Subject
+	rejected, err := smtp.Send(ctx, message)
+	if err != nil {
+		return err
+	}
+	if len(rejected) > 0 {
+		return fmt.Errorf("SMTP rejected the test email recipient")
+	}
+	return nil
+}
 
 func noticeMessage(cluster, team string, to []string, claims []claim) mail.Message {
 	description := "unused persistent volume claims (PVCs)"

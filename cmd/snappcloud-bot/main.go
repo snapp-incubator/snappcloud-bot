@@ -292,6 +292,11 @@ func run(configPath, addr string, log *slog.Logger) error {
 		AlertAggregator: alertAgg,
 		Reports:         reportOpts,
 	}, log)
+	if mailer != nil {
+		svc.SetPVCEmailTest(func(ctx context.Context, to string) error {
+			return unusedpvc.SendTestEmail(ctx, mailer, to)
+		})
+	}
 	if o := cfg.Pardis; o != nil {
 		transport, err := o.Transport()
 		if err != nil {

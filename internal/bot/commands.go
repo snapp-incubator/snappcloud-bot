@@ -39,7 +39,7 @@ var helpVerbs = map[string]bool{
 
 // helpText lists what the bot understands. Features that are switched off are
 // left out rather than advertised and then refused.
-func helpText(schedules, alerts, reports bool) string {
+func helpText(schedules, alerts, reports, pvcTest bool) string {
 	var b strings.Builder
 	b.WriteString("**Ask me anything about your workloads or your networking** — name the namespace and the cluster:\n")
 	b.WriteString("```text\nwhy are the pods in my-namespace on teh-1 crashing?\nare packets being dropped for my-namespace on teh-1?\nis my-namespace hitting its quota?\n```\n")
@@ -83,6 +83,9 @@ func helpText(schedules, alerts, reports bool) string {
 	if reports {
 		b.WriteString(" `report status` shows the best-practice report and when it runs next, `report run` builds one now, " +
 			"`report approve <id>` sends it to the team admins, and `report resend <id>` retries the emails that did not go out.")
+	}
+	if pvcTest {
+		b.WriteString(" `pvc report test` sends a sample unused PVC report to your verified Mattermost email.")
 	}
 	b.WriteString("\n")
 	b.WriteString("\nIn a channel, @-mention me. In a direct message, just write.")

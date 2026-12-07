@@ -66,8 +66,9 @@ type Service struct {
 	// worker pool. Nil when schedules are disabled.
 	trigger func(schedule.Entry) error
 	// report is the scheduled best-practice report; nil when disabled.
-	report *reportFeature
-	log    *slog.Logger
+	report       *reportFeature
+	pvcEmailTest func(context.Context, string) error
+	log          *slog.Logger
 }
 
 // Options carries the optional settings for New.
@@ -241,9 +242,8 @@ func (s *Service) OnPost(ctx context.Context, p mattermost.Post) error {
 
 	// Refresh command: flush the caller's cached scope and report live access.
 	// Lets a user pick up an authorization change without waiting out the cache.
-	// Commands are answered before the agent: they manage the bot rather than
-	// ask it anything, and none of them needs cluster access.
-	if handled, cmdOutcome := s.runCommand(ctx, p, identity, query, lg); handled {
+	// Commands are answered before the agent, with their own access checks.
+	if handled, cmdOutcome := s.runCommand(ctx, p, user, identity, query, lg); handled {
 		outcome = cmdOutcome
 		return nil
 	}
@@ -441,9 +441,8 @@ func refreshSummary(scope authzclient.Scope) string {
 	return sb.String()
 }
 
-// runCommand answers the bot's own commands, which need no cluster
-// authorization. handled is false for an ordinary question.
-func (s *Service) runCommand(ctx context.Context, p mattermost.Post, identity, query string, lg *slog.Logger) (handled bool, outcome string) {
+// runCommand answers the bot's own commands. handled is false for an ordinary question.
+func (s *Service) runCommand(ctx context.Context, p mattermost.Post, user mattermost.User, identity, query string, lg *slog.Logger) (handled bool, outcome string) {
 	if isRefreshCommand(query) {
 		if inv, ok := s.resolver.(authzclient.Invalidator); ok {
 			inv.Invalidate(identity)
@@ -460,8 +459,9 @@ func (s *Service) runCommand(ctx context.Context, p mattermost.Post, identity, q
 
 	// help is answered without authorization: a user with no access still needs
 	// to know how to ask, and it costs nothing to produce.
-	if helpVerbs[normalizeCommand(query)] {
-		s.replyTo(ctx, p, helpText(s.sched != nil, s.alertChannels != nil, s.report != nil))
+	command := normalizeCommand(query)
+	if helpVerbs[command] {
+		s.replyTo(ctx, p, helpText(s.sched != nil, s.alertChannels != nil, s.report != nil, s.pvcEmailTest != nil))
 		return true, "help"
 	}
 
@@ -483,6 +483,10 @@ func (s *Service) runCommand(ctx context.Context, p mattermost.Post, identity, q
 	if handled, reply := s.reportCommand(ctx, identity, p, query); handled {
 		s.replyTo(ctx, p, reply)
 		return true, "report_command"
+	}
+	if command == "pvc report test" {
+		s.replyTo(ctx, p, s.sendPVCEmailTest(ctx, p, user, identity))
+		return true, "pvc_report_test"
 	}
 
 	if handled, reply := s.diagnosticsCommand(ctx, identity, p, query); handled {

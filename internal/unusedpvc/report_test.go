@@ -118,3 +118,19 @@ func TestNoticeEmailEscapesTableValues(t *testing.T) {
 		t.Errorf("unexpected plain text: %s", msg.Text)
 	}
 }
+
+func TestSendTestEmailUsesSampleClaims(t *testing.T) {
+	sender := &recordingSender{}
+	if err := SendTestEmail(t.Context(), sender, "admin@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.messages) != 1 {
+		t.Fatalf("sent %d messages, want one", len(sender.messages))
+	}
+	msg := sender.messages[0]
+	if !slices.Equal(msg.To, []string{"admin@example.com"}) || !strings.HasPrefix(msg.Subject, "[TEST] ") ||
+		!strings.Contains(msg.Text, "example-prod | old-cache | No workload reference") ||
+		!strings.Contains(msg.HTML, ">Workload scaled to zero</td>") {
+		t.Fatalf("unexpected sample email: %+v", msg)
+	}
+}

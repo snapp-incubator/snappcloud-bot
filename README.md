@@ -265,7 +265,9 @@ Three exemption classes:
   the claims and remove those they no longer need.
   Set `unusedPVCs.path` to a separate file on the bot's persistent volume.
   Set `unusedPVCs.clusters` to agent cluster names to limit the scan, and use
-  the existing `mail` settings for SMTP. Deploy this bot version before
+  the existing `mail` settings for SMTP. With report email configured, a
+  cluster admin can run `@bot pvc report test` to send a sample to their
+  verified Mattermost email. Deploy this bot version before
   serving `unused_pvc_audit` on openshift-mcp. The MCP service account also
   needs cluster-wide `list` on `replicationcontrollers` and
   `deploymentconfigs.apps.openshift.io`. The bot logs unreadable clusters
