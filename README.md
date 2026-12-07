@@ -275,7 +275,7 @@ Three exemption classes:
   `deploymentconfigs.apps.openshift.io`. The bot logs unreadable clusters
   and skips claims whose team or recipients could not be verified.
   To label claims for cleanup review, set `unusedPVCs.labelEndpoints` to the
-  OpenShift MCP HTTPS storage endpoint for each enabled cluster. The bot reads
+  OpenShift MCP HTTPS `/storage/mcp` endpoint for each enabled cluster. The bot reads
   the shared token from `unusedPVCs.labelTokenEnv`, which defaults to
   `UNUSED_PVC_LABEL_TOKEN`. After SMTP accepts a team notice, OpenShift MCP
   rechecks the listed claims before setting `snappcloud.io/pvc-deletion-candidate=true`.
