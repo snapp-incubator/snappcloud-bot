@@ -85,6 +85,10 @@ unusedPVCs:
   # clusters: [okd4-teh-1, okd4-teh-2]  # omit to scan every agent cluster
   timeout: 1h
   sendInterval: 15s
+  # Set the OpenShift MCP HTTPS storage endpoint for each cluster to label.
+  # labelEndpoints:
+  #   okd4-teh-1: https://openshift-mcp.example.com/storage/unused-pvc-labels
+  # labelTokenEnv: UNUSED_PVC_LABEL_TOKEN
 
 # SMTP server used for report emails. The connection is
 # upgraded with STARTTLS when offered (port 465: TLS from the start), and a

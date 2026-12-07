@@ -57,7 +57,7 @@ func TestRunUsesOnlyThatClustersTeamAdmins(t *testing.T) {
 	}
 	sender := &recordingSender{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	err := Run(t.Context(), caller, []string{"teh1", "inaccessible", "teh2", "empty"}, sender, 0, log)
+	err := Run(t.Context(), caller, []string{"teh1", "inaccessible", "teh2", "empty"}, sender, nil, 0, log)
 	if err == nil {
 		t.Fatal("expected a warning for each unroutable cluster or finding")
 	}

@@ -694,11 +694,23 @@ func newUnusedPVCRunner(c config.UnusedPVCs, b *brain.Brain, mailer *mail.Sender
 	}
 	slices.Sort(clusters)
 	clusters = slices.Compact(clusters)
+	var labels *unusedpvc.Labeler
+	if len(c.LabelEndpoints) > 0 {
+		for cluster := range c.LabelEndpoints {
+			if !slices.Contains(clusters, cluster) {
+				return nil, fmt.Errorf("unusedPVCs.labelEndpoints: %q is outside the report's clusters", cluster)
+			}
+		}
+		labels, err = unusedpvc.NewLabeler(c.LabelEndpoints, os.Getenv(c.LabelTokenEnv))
+		if err != nil {
+			return nil, fmt.Errorf("configure unused PVC labeling (%s): %w", c.LabelTokenEnv, err)
+		}
+	}
 	store, err := schedule.OpenSlotFile(c.Path)
 	if err != nil {
 		return nil, fmt.Errorf("unusedPVCs.path: %w", err)
 	}
 	return schedule.NewSlotRunner(store, slots, func(ctx context.Context) error {
-		return unusedpvc.Run(ctx, b, clusters, mailer, pace, log)
+		return unusedpvc.Run(ctx, b, clusters, mailer, labels, pace, log)
 	}, schedule.SlotRunnerOptions{Name: "unused PVC report", Timeout: timeout}, log), nil
 }

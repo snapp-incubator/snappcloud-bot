@@ -103,6 +103,9 @@ type UnusedPVCs struct {
 	Clusters     []string `yaml:"clusters"` // defaults to all agent clusters
 	Timeout      string   `yaml:"timeout"`
 	SendInterval string   `yaml:"sendInterval"`
+	// LabelEndpoints enables the candidate label on the configured clusters.
+	LabelEndpoints map[string]string `yaml:"labelEndpoints"`
+	LabelTokenEnv  string            `yaml:"labelTokenEnv"`
 }
 
 // ReportRecipients routes the report's emails. Each group of teams gets one
@@ -434,6 +437,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.UnusedPVCs.Schedule == "" {
 		c.UnusedPVCs.Schedule = "biweekly on saturdays at 06:00"
+	}
+	if c.UnusedPVCs.LabelTokenEnv == "" {
+		c.UnusedPVCs.LabelTokenEnv = "UNUSED_PVC_LABEL_TOKEN"
 	}
 	if c.Authz.CacheTTL == "" {
 		c.Authz.CacheTTL = "5m"
