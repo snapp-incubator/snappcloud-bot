@@ -11,9 +11,9 @@ import (
 	"github.com/snapp-incubator/snappcloud-bot/internal/mattermost"
 )
 
-func TestPVCReportTestSendsOnlyToVerifiedAdmin(t *testing.T) {
+func TestPVCReportTestUsesClusterAdminsProfileEmail(t *testing.T) {
 	const address = "admin@example.com"
-	mm := &pardisMattermost{fakeMM: fakeMM{email: address}, verified: true}
+	mm := &pardisMattermost{fakeMM: fakeMM{email: address}}
 	brain := &fakeBrain{}
 	resolver := scopeResolver{
 		"admin-sso@example.com": {"teh1": {ClusterWide: true}},
@@ -42,13 +42,14 @@ func TestPVCReportTestSendsOnlyToVerifiedAdmin(t *testing.T) {
 		return mm.posted[before]
 	}
 	if got := say(); !strings.Contains(got, "I sent a sample") {
-		t.Errorf("verified admin got %q", got)
+		t.Errorf("admin whose profile had no verification flag got %q", got)
 	}
-	mm.verified = false
-	if got := say(); !strings.Contains(got, "Verify your Mattermost email") {
-		t.Errorf("unverified admin got %q", got)
+	if got := svc.sendPVCEmailTest(t.Context(), p, mattermost.User{ID: "other-user", Email: address}, "admin-sso@example.com"); !strings.Contains(got, "couldn't confirm") {
+		t.Errorf("mismatched Mattermost account got %q", got)
 	}
-	mm.verified = true
+	if got := svc.sendPVCEmailTest(t.Context(), p, mattermost.User{ID: p.UserID, Email: "bad address"}, "admin-sso@example.com"); !strings.Contains(got, "valid email address") {
+		t.Errorf("invalid email address got %q", got)
+	}
 	mm.email = "tenant@example.com"
 	if got := say(); !strings.Contains(got, "for cluster admins") {
 		t.Errorf("tenant got %q", got)

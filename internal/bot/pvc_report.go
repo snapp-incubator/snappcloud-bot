@@ -23,13 +23,18 @@ func (s *Service) sendPVCEmailTest(ctx context.Context, p mattermost.Post, user 
 	if !scope.HasClusterWide() {
 		return "The PVC email test is for cluster admins."
 	}
+	if user.ID != p.UserID {
+		return "I couldn't confirm the Mattermost account for this email test."
+	}
+	// Mattermost can hide EmailVerified when the bot reads another user's
+	// profile. This test sends sample data to the account's profile address.
 	address, err := mail.ParseAddress(user.Email)
-	if !user.EmailVerified || user.ID != p.UserID || err != nil {
-		return "Verify your Mattermost email before running the PVC email test."
+	if err != nil {
+		return "Set a valid email address on your Mattermost profile before running the PVC email test."
 	}
 	if err := s.pvcEmailTest(ctx, address.Address); err != nil {
 		s.log.Warn("PVC test email failed", "err", err)
 		return "The PVC test email could not be sent. Check the bot logs for the SMTP error."
 	}
-	return "I sent a sample unused PVC report to your verified Mattermost email."
+	return "I sent a sample unused PVC report to your Mattermost profile email."
 }

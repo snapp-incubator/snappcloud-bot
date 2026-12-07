@@ -85,7 +85,7 @@ func helpText(schedules, alerts, reports, pvcTest bool) string {
 			"`report approve <id>` sends it to the team admins, and `report resend <id>` retries the emails that did not go out.")
 	}
 	if pvcTest {
-		b.WriteString(" `pvc report test` sends a sample unused PVC report to your verified Mattermost email.")
+		b.WriteString(" `pvc report test` sends a sample unused PVC report to your Mattermost profile email.")
 	}
 	b.WriteString("\n")
 	b.WriteString("\nIn a channel, @-mention me. In a direct message, just write.")
