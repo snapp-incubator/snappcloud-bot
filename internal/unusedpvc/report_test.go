@@ -97,6 +97,9 @@ func TestRunUsesOnlyThatClustersTeamAdmins(t *testing.T) {
 	}
 	for _, bodies := range [][2]string{{first.Text, second.Text}, {first.HTML, second.HTML}} {
 		a, b := bodies[0], bodies[1]
+		if !strings.Contains(a, "will be automatically deleted in two weeks") || !strings.Contains(a, "Cloud Service Desk") {
+			t.Errorf("email is missing the deletion notice or support instructions: %s", a)
+		}
 		if strings.Contains(a, "prod-disk") || strings.Contains(a, "unassigned") ||
 			strings.Contains(b, "old-disk") || strings.Contains(b, "private-disk") ||
 			!strings.Contains(b, "prod-disk") {

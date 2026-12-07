@@ -261,8 +261,9 @@ Three exemption classes:
   Saturday at 06:00 in `schedules.timezone`. It finds PVCs with no workload
   reference and PVCs referenced only by workloads scaled to zero. An existing
   Pod using the PVC keeps it out of the report. Each email covers one cluster
-  and includes the namespace, PVC name, and reason. Reports ask teams to review
-  the claims and remove those they no longer need.
+  and includes the namespace, PVC name, and reason. It gives teams two weeks'
+  notice of automatic deletion and directs them to the Cloud Service Desk if
+  they still need a claim. Automatic cleanup is handled separately.
   Set `unusedPVCs.path` to a separate file on the bot's persistent volume.
   Set `unusedPVCs.clusters` to agent cluster names to limit the scan, and use
   the existing `mail` settings for SMTP. With report email configured, a
