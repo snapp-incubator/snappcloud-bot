@@ -29,7 +29,7 @@ type Config struct {
 	Alerts     Alerts             `yaml:"alerts"`
 	// BestPractice is the scheduled best-practice report to team admins.
 	BestPractice BestPractice `yaml:"bestPractice"`
-	// UnusedPVCs is the biweekly storage report to team admins.
+	// UnusedPVCs is the scheduled storage report to team admins.
 	UnusedPVCs UnusedPVCs `yaml:"unusedPVCs"`
 	// Mail is the SMTP server used for reports.
 	Mail Mail `yaml:"mail"`
@@ -95,11 +95,11 @@ type BestPractice struct {
 	Recipients ReportRecipients `yaml:"recipients"`
 }
 
-// UnusedPVCs configures the biweekly PVC report.
+// UnusedPVCs configures the scheduled PVC report.
 type UnusedPVCs struct {
 	Enabled      bool     `yaml:"enabled"`
-	Path         string   `yaml:"path"` // timer state on persistent storage
-	Schedule     string   `yaml:"schedule"`
+	Path         string   `yaml:"path"`     // timer state on persistent storage
+	Schedule     string   `yaml:"schedule"` // daily, weekly or biweekly in schedules.timezone
 	Clusters     []string `yaml:"clusters"` // defaults to all agent clusters
 	Timeout      string   `yaml:"timeout"`
 	SendInterval string   `yaml:"sendInterval"`

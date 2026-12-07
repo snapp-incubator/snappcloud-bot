@@ -86,6 +86,3 @@ func weeksApart(a, b time.Time, loc *time.Location) int {
 	}
 	return (days + 3) / 7
 }
-
-// Biweekly reports whether the cadence runs every two weeks.
-func (s *Slots) Biweekly() bool { return s.weeks == 2 }

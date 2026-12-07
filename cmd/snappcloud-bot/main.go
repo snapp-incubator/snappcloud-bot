@@ -670,9 +670,6 @@ func newUnusedPVCRunner(c config.UnusedPVCs, b *brain.Brain, mailer *mail.Sender
 	if err != nil {
 		return nil, fmt.Errorf("unusedPVCs.schedule: %w", err)
 	}
-	if slots == nil || !slots.Biweekly() {
-		return nil, fmt.Errorf("unusedPVCs.schedule must name a biweekly slot")
-	}
 	timeout := time.Hour
 	if c.Timeout != "" {
 		timeout, err = time.ParseDuration(c.Timeout)

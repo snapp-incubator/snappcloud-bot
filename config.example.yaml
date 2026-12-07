@@ -76,12 +76,13 @@ bestPractice:
     others: []          # e.g. [tech-ems@snapp.cab, tech-specialists@snapp.cab, tech-directors@snapp.cab]
     cc: []              # e.g. [cto@snapp.cab]
 
-# Send unused PVC reports to the owning team's admins every two weeks.
+# Send unused PVC reports to the owning team's admins on a fixed schedule.
 # Requires the unused_pvc_audit and list_teams tools in openshift-mcp.
 unusedPVCs:
   enabled: false
   path: /data/unused-pvcs.json
-  schedule: "biweekly on saturdays at 06:00"  # in schedules.timezone
+  # Daily, weekly, or biweekly in schedules.timezone.
+  schedule: "biweekly on saturdays at 06:00"
   # clusters: [okd4-teh-1, okd4-teh-2]  # omit to scan every agent cluster
   timeout: 1h
   sendInterval: 15s

@@ -257,8 +257,9 @@ Three exemption classes:
   receives it. Recipients are not checked against mcp-authz: a group's admins
   see every team in that group, and `others` and `cc` see whatever they get.
 - **Unused PVC report.** When `unusedPVCs.enabled` is set, the bot automatically
-  emails each affected team's admins every two weeks. The default slot is
-  Saturday at 06:00 in `schedules.timezone`. It finds PVCs with no workload
+  emails each affected team's admins on `unusedPVCs.schedule`. It accepts daily,
+  weekly, or biweekly slots in `schedules.timezone` and defaults to every other
+  Saturday at 06:00. The report finds PVCs with no workload
   reference and PVCs referenced only by workloads scaled to zero. An existing
   Pod using the PVC keeps it out of the report. Each email covers one cluster
   and includes the namespace, PVC name, and reason. It gives teams two weeks'
