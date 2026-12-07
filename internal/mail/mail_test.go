@@ -185,6 +185,32 @@ func TestSendBuildsAMultipartMessage(t *testing.T) {
 	}
 }
 
+func TestSendIncludesBothBodiesWithoutAttachments(t *testing.T) {
+	f := newFakeSMTP(t, false)
+	const plain = "Namespace | PVC | Reason | Workload"
+	const html = "<table><tr><th>Namespace</th><th>PVC</th></tr></table>"
+	rejected, err := newSender(t, f, "").Send(t.Context(), Message{
+		To: []string{"admin@snapp.cab"}, Subject: "Sample PVC report", Text: plain, HTML: html,
+	})
+	if err != nil || len(rejected) != 0 {
+		t.Fatal(rejected, err)
+	}
+	_, data := f.seen()
+	msg, err := netmail.ReadMessage(strings.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contentType := msg.Header.Get("Content-Type")
+	if kind, _, err := mime.ParseMediaType(contentType); err != nil || kind != "multipart/alternative" {
+		t.Fatalf("content type = %q, want multipart/alternative", contentType)
+	}
+	alt := parts(t, contentType, msg.Body)
+	if len(alt) != 2 || !strings.HasPrefix(alt[0].typ, "text/plain") || !strings.HasPrefix(alt[1].typ, "text/html") ||
+		alt[0].body != plain || alt[1].body != html {
+		t.Fatalf("unexpected email bodies: %+v", alt)
+	}
+}
+
 type part struct{ typ, filename, body string }
 
 // parts reads one multipart level. Quoted-printable parts come back decoded;
