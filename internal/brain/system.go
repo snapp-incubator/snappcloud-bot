@@ -18,9 +18,8 @@ func (b *Brain) ClusterNames() []string {
 
 // CallSystemTool calls a tool on a cluster with the bot's OWN authority: there
 // is no caller, so no scope, no namespace enforcement and no result filtering.
-// It exists for the best-practice report, which reads cluster-wide data and
-// gates what it releases itself (cloud-admin preview, then a per-recipient
-// access check). Answer never reaches it, so neither can the model.
+// Scheduled reports read cluster-wide data and decide who can receive their
+// results. Answer never reaches this method, so neither can the model.
 func (b *Brain) CallSystemTool(ctx context.Context, cluster, tool string, args map[string]any) (string, error) {
 	cm, ok := b.clusters[cluster]
 	if !ok {

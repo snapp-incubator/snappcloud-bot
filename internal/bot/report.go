@@ -13,6 +13,7 @@ import (
 	"github.com/snapp-incubator/snappcloud-bot/internal/mail"
 	"github.com/snapp-incubator/snappcloud-bot/internal/mattermost"
 	"github.com/snapp-incubator/snappcloud-bot/internal/metrics"
+	"github.com/snapp-incubator/snappcloud-bot/internal/schedule"
 )
 
 // The best-practice report is the one feature that reads clusters without a
@@ -36,7 +37,7 @@ type reportMailer interface {
 	CanReply() bool
 }
 
-// reportRunner runs report jobs one at a time (bestpractice.Runner).
+// reportRunner runs report jobs one at a time.
 type reportRunner interface {
 	Do(kind string, fn func(context.Context) error) error
 	Next() (time.Time, bool)
@@ -331,7 +332,7 @@ func (s *Service) reportDo(kind string, fn func(context.Context) error) string {
 		return "🚫 The report runner is not running in this instance."
 	}
 	switch err := s.report.runner.Do(kind, fn); {
-	case errors.Is(err, bestpractice.ErrBusy):
+	case errors.Is(err, schedule.ErrSlotRunnerBusy):
 		return "⏳ Another report job is running (" + err.Error() + "). Try again when it finishes."
 	case err != nil:
 		return "🚫 Could not start: " + err.Error() + "."

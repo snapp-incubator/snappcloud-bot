@@ -36,6 +36,7 @@ import (
 	"github.com/snapp-incubator/snappcloud-bot/internal/mcp"
 	"github.com/snapp-incubator/snappcloud-bot/internal/metrics"
 	"github.com/snapp-incubator/snappcloud-bot/internal/schedule"
+	"github.com/snapp-incubator/snappcloud-bot/internal/unusedpvc"
 	"github.com/snapp-incubator/snappcloud-bot/internal/version"
 )
 
@@ -212,6 +213,13 @@ func run(configPath, addr string, log *slog.Logger) error {
 
 	var reportStore *bestpractice.Store
 	var reportOpts *bot.ReportOptions
+	var mailer *mail.Sender
+	if cfg.BestPractice.Enabled || cfg.UnusedPVCs.Enabled {
+		mailer, err = newMailer(cfg.Mail)
+		if err != nil {
+			return err
+		}
+	}
 	if cfg.BestPractice.Enabled {
 		bp := cfg.BestPractice
 		expireAfter, err := optDuration(bp.ExpireAfter)
@@ -240,10 +248,6 @@ func run(configPath, addr string, log *slog.Logger) error {
 		if err := routing.Validate(); err != nil {
 			return fmt.Errorf("bestPractice.recipients: %w", err)
 		}
-		mailer, err := newMailer(cfg.Mail)
-		if err != nil {
-			return err
-		}
 		sendInterval, err := optDuration(bp.SendInterval)
 		if err != nil {
 			return fmt.Errorf("parse bestPractice.sendInterval: %w", err)
@@ -267,6 +271,10 @@ func run(configPath, addr string, log *slog.Logger) error {
 			Docs:         bp.Docs,
 			Pace:         sendInterval,
 		}
+	}
+	pvcRunner, err := newUnusedPVCRunner(cfg.UnusedPVCs, theBrain, mailer, loc, log)
+	if err != nil {
+		return err
 	}
 
 	svc := bot.New(mm, theBrain, resolver, bot.Options{
@@ -339,7 +347,7 @@ func run(configPath, addr string, log *slog.Logger) error {
 
 	if reportStore != nil {
 		bp := cfg.BestPractice
-		slots, err := bestpractice.ParseSlots(bp.Schedule, loc)
+		slots, err := schedule.ParseSlots(bp.Schedule, loc)
 		if err != nil {
 			return fmt.Errorf("bestPractice.schedule: %w", err)
 		}
@@ -351,7 +359,8 @@ func run(configPath, addr string, log *slog.Logger) error {
 		if err != nil {
 			return fmt.Errorf("parse bestPractice.timeout: %w", err)
 		}
-		runner := bestpractice.NewRunner(reportStore, slots, svc.BuildReport, bestpractice.RunnerOptions{
+		runner := schedule.NewSlotRunner(reportStore, slots, svc.BuildReport, schedule.SlotRunnerOptions{
+			Name:    "best-practice report",
 			CatchUp: catchUp,
 			Timeout: timeout,
 			OnSkip:  svc.ReportSlotSkipped,
@@ -362,6 +371,11 @@ func run(configPath, addr string, log *slog.Logger) error {
 		log.Info("best-practice report enabled", "schedule", bp.Schedule, "scheduled", scheduled,
 			"next", next, "adminChannel", bp.AdminChannel, "mail", cfg.Mail.Host,
 			"groups", len(bp.Recipients.Groups), "others", len(bp.Recipients.Others), "cc", len(bp.Recipients.Cc))
+	}
+	if pvcRunner != nil {
+		go pvcRunner.Start(ctx)
+		next, _ := pvcRunner.Next()
+		log.Info("unused PVC report enabled", "schedule", cfg.UnusedPVCs.Schedule, "next", next)
 	}
 
 	go serveHealth(ctx, addr, log)
@@ -629,9 +643,7 @@ func optDuration(s string) (time.Duration, error) {
 	return time.ParseDuration(s)
 }
 
-// newMailer builds the SMTP sender for the best-practice report. A username
-// with no password in the environment is a misconfiguration, caught at start
-// rather than at the first approval.
+// newMailer builds the shared SMTP sender and checks credentials at startup.
 func newMailer(c config.Mail) (*mail.Sender, error) {
 	timeout, err := optDuration(c.Timeout)
 	if err != nil {
@@ -643,4 +655,50 @@ func newMailer(c config.Mail) (*mail.Sender, error) {
 	}
 	return mail.New(mail.Config{Host: c.Host, Port: c.Port, Username: c.Username, Password: password,
 		From: c.From, ReplyTo: c.ReplyTo, Timeout: timeout})
+}
+
+func newUnusedPVCRunner(c config.UnusedPVCs, b *brain.Brain, mailer *mail.Sender, loc *time.Location, log *slog.Logger) (*schedule.SlotRunner, error) {
+	if !c.Enabled {
+		return nil, nil
+	}
+	slots, err := schedule.ParseSlots(c.Schedule, loc)
+	if err != nil {
+		return nil, fmt.Errorf("unusedPVCs.schedule: %w", err)
+	}
+	if slots == nil || !slots.Biweekly() {
+		return nil, fmt.Errorf("unusedPVCs.schedule must name a biweekly slot")
+	}
+	timeout := time.Hour
+	if c.Timeout != "" {
+		timeout, err = time.ParseDuration(c.Timeout)
+		if err != nil || timeout <= 0 {
+			return nil, fmt.Errorf("unusedPVCs.timeout must be a positive duration")
+		}
+	}
+	pace := 15 * time.Second
+	if c.SendInterval != "" {
+		pace, err = time.ParseDuration(c.SendInterval)
+		if err != nil || pace < 0 {
+			return nil, fmt.Errorf("unusedPVCs.sendInterval must be a nonnegative duration")
+		}
+	}
+	known := b.ClusterNames()
+	clusters := slices.Clone(c.Clusters)
+	if len(clusters) == 0 {
+		clusters = known
+	}
+	for _, name := range clusters {
+		if !slices.Contains(known, name) {
+			return nil, fmt.Errorf("unusedPVCs.clusters: unknown cluster %q", name)
+		}
+	}
+	slices.Sort(clusters)
+	clusters = slices.Compact(clusters)
+	store, err := schedule.OpenSlotFile(c.Path)
+	if err != nil {
+		return nil, fmt.Errorf("unusedPVCs.path: %w", err)
+	}
+	return schedule.NewSlotRunner(store, slots, func(ctx context.Context) error {
+		return unusedpvc.Run(ctx, b, clusters, mailer, pace, log)
+	}, schedule.SlotRunnerOptions{Name: "unused PVC report", Timeout: timeout}, log), nil
 }

@@ -1,0 +1,120 @@
+package unusedpvc
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/snapp-incubator/snappcloud-bot/internal/mail"
+)
+
+type fakeCaller map[string]map[string]string
+
+func (f fakeCaller) CallSystemTool(_ context.Context, cluster, tool string, _ map[string]any) (string, error) {
+	raw, ok := f[cluster][tool]
+	if !ok {
+		return "", fmt.Errorf("unavailable: %s/%s", cluster, tool)
+	}
+	return raw, nil
+}
+
+type recordingSender struct {
+	messages []mail.Message
+}
+
+func (s *recordingSender) Send(_ context.Context, msg mail.Message) ([]string, error) {
+	s.messages = append(s.messages, msg)
+	return nil, nil
+}
+
+func TestRunUsesOnlyThatClustersTeamAdmins(t *testing.T) {
+	caller := fakeCaller{
+		"teh1": {
+			"unused_pvc_audit": `{"items":[
+				{"namespace":"app","name":"old-disk","team":"pay"},
+				{"namespace":"stage","name":"data-db-0","team":"pay","scaledBy":["StatefulSet/db"]},
+				{"namespace":"other","name":"unassigned"}
+			]}`,
+			"list_teams": `{"teams":[{"team":"pay","admins":["admin-a@example.com"]}]}`,
+		},
+		"teh2": {
+			"unused_pvc_audit": `{"items":[
+				{"namespace":"prod","name":"prod-disk","team":"pay"},
+				{"namespace":"tools","name":"private-disk","team":"tools"}
+			]}`,
+			"list_teams": `{"teams":[{"team":"pay","admins":["admin-b@example.com"]}]}`,
+		},
+		"empty": {
+			"unused_pvc_audit": `{"items":[]}`,
+		},
+		"inaccessible": {
+			"unused_pvc_audit": `{"items":[{"namespace":"test","name":"disk","team":"pay"}]}`,
+		},
+	}
+	sender := &recordingSender{}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	err := Run(t.Context(), caller, []string{"teh1", "inaccessible", "teh2", "empty"}, sender, 0, log)
+	if err == nil {
+		t.Fatal("expected a warning for each unroutable cluster or finding")
+	}
+	for _, want := range []string{"no owning team", "no admins for team", "inaccessible: list_teams"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing warning %q in %v", want, err)
+		}
+	}
+	if len(sender.messages) != 2 {
+		t.Fatalf("sent %d messages, want 2", len(sender.messages))
+	}
+	first, second := sender.messages[0], sender.messages[1]
+	if !slices.Equal(first.To, []string{"admin-a@example.com"}) ||
+		!slices.Equal(second.To, []string{"admin-b@example.com"}) {
+		t.Fatalf("unexpected PVC recipients: %v, %v", first.To, second.To)
+	}
+	if first.Subject != "[teh1] Unused PVC report for pay" {
+		t.Errorf("unexpected subject: %q", first.Subject)
+	}
+	for _, want := range []string{
+		"Namespace | PVC | Reason | Workload",
+		"app | old-disk | No workload reference | —",
+		"stage | data-db-0 | Workload scaled to zero | StatefulSet db",
+	} {
+		if !strings.Contains(first.Text, want) {
+			t.Errorf("plain-text table is missing %q: %s", want, first.Text)
+		}
+	}
+	for _, want := range []string{
+		"<table", ">Namespace</th>", ">PVC</th>", ">Reason</th>", ">Workload</th>",
+		">app</td>", ">old-disk</td>", ">No workload reference</td>",
+		">stage</td>", ">data-db-0</td>", ">Workload scaled to zero</td>", ">StatefulSet db</td>",
+	} {
+		if !strings.Contains(first.HTML, want) {
+			t.Errorf("HTML table is missing %q: %s", want, first.HTML)
+		}
+	}
+	for _, bodies := range [][2]string{{first.Text, second.Text}, {first.HTML, second.HTML}} {
+		a, b := bodies[0], bodies[1]
+		if strings.Contains(a, "prod-disk") || strings.Contains(a, "unassigned") ||
+			strings.Contains(b, "old-disk") || strings.Contains(b, "private-disk") ||
+			!strings.Contains(b, "prod-disk") {
+			t.Fatalf("claims went to the wrong recipients: %s\n%s", a, b)
+		}
+	}
+}
+
+func TestNoticeEmailEscapesTableValues(t *testing.T) {
+	msg := noticeMessage("teh1", "pay&test", nil, []claim{{
+		Namespace: "app", Name: "disk<a>", ScaledBy: []string{"StatefulSet/db&test", "Deployment/web"},
+	}})
+	if !strings.Contains(msg.HTML, "pay&amp;test") || !strings.Contains(msg.HTML, "disk&lt;a&gt;") ||
+		!strings.Contains(msg.HTML, "StatefulSet db&amp;test, Deployment web") {
+		t.Errorf("HTML values were not escaped: %s", msg.HTML)
+	}
+	if !strings.Contains(msg.Text, "1 unused persistent volume claim (PVC)") ||
+		!strings.Contains(msg.Text, "disk<a>") {
+		t.Errorf("unexpected plain text: %s", msg.Text)
+	}
+}

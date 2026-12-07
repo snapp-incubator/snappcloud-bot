@@ -391,6 +391,24 @@ func TestRunUnscopedStillHonoursClusterAdminOnly(t *testing.T) {
 	}
 }
 
+func TestUnusedPVCAuditRequiresAdminWithoutToolRule(t *testing.T) {
+	llm := &fakeLLM{turns: []Response{
+		{Calls: []ToolCall{{ID: "1", Name: "unused_pvc_audit", Args: map[string]any{}}}},
+		{Text: "done"},
+	}}
+	mcp := &fakeMCP{tools: []string{"unused_pvc_audit"}, unscoped: true}
+	_, err := newAgent(llm).Run(t.Context(), Input{
+		Query:    "list unused PVCs across this cluster",
+		Clusters: []ClusterTools{{Cluster: "teh1", Allowed: []string{"team-a"}, MCP: mcp}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mcp.called) != 0 {
+		t.Fatalf("cluster-wide audit ran for a tenant: %v", mcp.called)
+	}
+}
+
 // An answer the model had to stop mid-sentence is not an answer. It is
 // continued, not posted as-is: the reader of a report that stops in the middle
 // of a table has no way to tell anything is missing.

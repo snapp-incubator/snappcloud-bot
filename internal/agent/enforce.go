@@ -104,6 +104,10 @@ func (e *Enforcer) Namespaces(tool string, args map[string]any) []string {
 // ClusterAdminOnly reports whether the tool is gated to cluster-admins
 // (cluster-infrastructure tools).
 func (e *Enforcer) ClusterAdminOnly(tool string) bool {
+	// The storage audit is cluster-wide even if a deployment omits its tool rule.
+	if tool == "unused_pvc_audit" {
+		return true
+	}
 	rule, explicit := e.ruleFor(tool)
 	return explicit && rule.ClusterAdminOnly
 }

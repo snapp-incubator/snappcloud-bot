@@ -250,13 +250,26 @@ Three exemption classes:
   is ignored, so a team whose only finding is ignored still gets an email. PDBs
   that block node drains (`pdb-max-unavailable-zero`, `pdb-min-available-all`,
   `pdb-overlap`, `pdb-blocked-unhealthy`) cannot be ignored: they must be fixed.
-  **This is the one feature that reads without a caller's scope**: the bot
-  audits every cluster on its own authority through openshift-mcp's
+  The bot audits every cluster on its own authority through openshift-mcp's
   `disruption_audit` and `list_teams` (keep both `clusterAdminOnly` in
   `toolRules`, so chat users cannot reach them). What it reads leaves only
   after a cloud admin approves the preview, which names every email and who
   receives it. Recipients are not checked against mcp-authz: a group's admins
   see every team in that group, and `others` and `cc` see whatever they get.
+- **Unused PVC report.** When `unusedPVCs.enabled` is set, the bot automatically
+  emails each affected team's admins every two weeks. The default slot is
+  Saturday at 06:00 in `schedules.timezone`. It finds PVCs with no workload
+  reference and PVCs referenced only by workloads scaled to zero. An existing
+  Pod using the PVC keeps it out of the report. Each email covers one cluster
+  and includes the namespace, PVC name, and reason. Reports ask teams to review
+  the claims and remove those they no longer need.
+  Set `unusedPVCs.path` to a separate file on the bot's persistent volume.
+  Set `unusedPVCs.clusters` to agent cluster names to limit the scan, and use
+  the existing `mail` settings for SMTP. Deploy this bot version before
+  serving `unused_pvc_audit` on openshift-mcp. The MCP service account also
+  needs cluster-wide `list` on `replicationcontrollers` and
+  `deploymentconfigs.apps.openshift.io`. The bot logs unreadable clusters
+  and skips claims whose team or recipients could not be verified.
 - **Memory.** Per Mattermost thread (and each DM), a transcript is kept and
   replayed for context; persisted to a file (`memory.memoryPath`, a PVC) so it
   survives restarts.
@@ -416,7 +429,7 @@ environment (never YAML):
 | `MATTERMOST_TOKEN` | bot account token |
 | `LLM_API_KEY`      | `x-api-key` for the Anthropic-style endpoint |
 | `MCP_AUTHZ_TOKEN`  | bearer to every mcp-authz |
-| `MAIL_PASSWORD`    | SMTP password for `mail.username` (best-practice report) |
+| `MAIL_PASSWORD`    | SMTP password for `mail.username` (report emails) |
 | `<per-server>`     | Authorization header for an authed MCP server (e.g. `CILIUM_TEH1_AUTH`) |
 
 Key config sections: `agent.llm` (endpoint/model), `agent.clusters[].servers[]`

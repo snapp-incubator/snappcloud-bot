@@ -76,7 +76,17 @@ bestPractice:
     others: []          # e.g. [tech-ems@snapp.cab, tech-specialists@snapp.cab, tech-directors@snapp.cab]
     cc: []              # e.g. [cto@snapp.cab]
 
-# SMTP server the best-practice report is emailed through. The connection is
+# Send unused PVC reports to the owning team's admins every two weeks.
+# Requires the unused_pvc_audit and list_teams tools in openshift-mcp.
+unusedPVCs:
+  enabled: false
+  path: /data/unused-pvcs.json
+  schedule: "biweekly on saturdays at 06:00"  # in schedules.timezone
+  # clusters: [okd4-teh-1, okd4-teh-2]  # omit to scan every agent cluster
+  timeout: 1h
+  sendInterval: 15s
+
+# SMTP server used for report emails. The connection is
 # upgraded with STARTTLS when offered (port 465: TLS from the start), and a
 # password is never sent without TLS.
 mail:

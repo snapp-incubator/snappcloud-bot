@@ -348,8 +348,13 @@ func (s *Store) LastSlot() time.Time {
 func (s *Store) SetLastSlot(t time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prev := s.st.LastSlot
 	s.st.LastSlot = t
-	return s.flush()
+	if err := s.flush(); err != nil {
+		s.st.LastSlot = prev
+		return err
+	}
+	return nil
 }
 
 // flush writes the state. Writes are rare (a few per week), so every change is
