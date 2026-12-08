@@ -80,12 +80,16 @@ func helpText(schedules, alerts, reports, pvcTest bool) string {
 	}
 
 	b.WriteString("\nCluster-admins: `diagnostics` shows every MCP server the bot has, its tool count, and anything not answering.")
-	if reports {
+	switch {
+	case reports && pvcTest:
+		b.WriteString(" `report status` shows the latest reports and when they run next, `report run bestpractice` and `report run pvc` build one now, " +
+			"`report approve <id>` sends it to the team admins, and `report resend <id>` retries the emails that did not go out.")
+	case reports:
 		b.WriteString(" `report status` shows the best-practice report and when it runs next, `report run bestpractice` builds one now, " +
 			"`report approve <id>` sends it to the team admins, and `report resend <id>` retries the emails that did not go out.")
-	}
-	if pvcTest {
-		b.WriteString(" `report run pvc` runs the PVC report once and emails you the team reports.")
+	case pvcTest:
+		b.WriteString(" `report status` shows the PVC report and when it runs next, `report run pvc` builds one now, " +
+			"`report approve <id>` sends it to the team admins, and `report resend <id>` retries the emails that did not go out.")
 	}
 	b.WriteString("\n")
 	b.WriteString("\nIn a channel, @-mention me. In a direct message, just write.")

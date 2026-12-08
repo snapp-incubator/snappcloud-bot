@@ -76,17 +76,27 @@ bestPractice:
     others: []          # e.g. [tech-ems@snapp.cab, tech-specialists@snapp.cab, tech-directors@snapp.cab]
     cc: []              # e.g. [cto@snapp.cab]
 
-# Send unused PVC reports to the owning team's admins on a fixed schedule.
+# Send unused PVC reports on a fixed schedule, with preview/approval in adminChannel.
 # Requires the unused_pvc_audit and list_teams tools in openshift-mcp.
 unusedPVCs:
   enabled: false
   path: /data/unused-pvcs.json
   # Daily, weekly, or biweekly in schedules.timezone.
   schedule: "biweekly on saturdays at 06:00"
+  catchUp: 12h
+  expireAfter: 48h
+  adminChannel: ""      # defaults to bestPractice.adminChannel when omitted
   # clusters: [okd4-teh-1, okd4-teh-2]  # omit to scan every agent cluster
   timeout: 1h
   sendInterval: 15s
-  cc: []  # addresses copied on every unused PVC team notice
+  # Who gets which email, using the same routing rules as bestPractice.recipients.
+  # Each group of teams gets one email across all clusters, to the union of its
+  # teams' admins (the Team CRs). Teams in no group share one email to `others`.
+  # `cc` is on every email.
+  recipients:
+    groups: []          # e.g. [[snapp-box, snapp-box-ai], [snapppay]]
+    others: []          # e.g. [tech-ems@snapp.cab]
+    cc: []              # e.g. [cto@snapp.cab]
   # Set the OpenShift MCP HTTPS storage endpoint for each cluster to label.
   # For labeling alone, leave mail.host empty and disable bestPractice.
   # labelEndpoints:

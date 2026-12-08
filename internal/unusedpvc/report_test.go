@@ -3,13 +3,14 @@ package unusedpvc
 import (
 	"context"
 	"fmt"
-	"io"
-	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/snapp-incubator/snappcloud-bot/internal/mail"
+	"github.com/snapp-incubator/snappcloud-bot/internal/bestpractice"
 )
 
 type fakeCaller map[string]map[string]string
@@ -22,31 +23,29 @@ func (f fakeCaller) CallSystemTool(_ context.Context, cluster, tool string, _ ma
 	return raw, nil
 }
 
-type recordingSender struct {
-	messages []mail.Message
-}
-
-func (s *recordingSender) Send(_ context.Context, msg mail.Message) ([]string, error) {
-	s.messages = append(s.messages, msg)
-	return nil, nil
-}
-
-func TestRunUsesOnlyThatClustersTeamAdmins(t *testing.T) {
+func TestCollectMergesAdminsAndIsolatesFailedClusters(t *testing.T) {
 	caller := fakeCaller{
 		"teh1": {
 			"unused_pvc_audit": `{"items":[
 				{"namespace":"app","name":"old-disk","team":"pay"},
 				{"namespace":"stage","name":"data-db-0","team":"pay","scaledBy":["StatefulSet/db"]},
+				{"namespace":"box-ns","name":"box-vol","team":"box"},
 				{"namespace":"other","name":"unassigned"}
 			]}`,
-			"list_teams": `{"teams":[{"team":"pay","admins":["admin-a@example.com"]}]}`,
+			"list_teams": `{"teams":[
+				{"team":"pay","admins":["admin-a@example.com"]},
+				{"team":"box","admins":["a@example.com","b@example.com"]}
+			]}`,
 		},
 		"teh2": {
 			"unused_pvc_audit": `{"items":[
 				{"namespace":"prod","name":"prod-disk","team":"pay"},
-				{"namespace":"tools","name":"private-disk","team":"tools"}
+				{"namespace":"ai-ns","name":"ai-vol","team":"box-ai"}
 			]}`,
-			"list_teams": `{"teams":[{"team":"pay","admins":["admin-b@example.com"]}]}`,
+			"list_teams": `{"teams":[
+				{"team":"pay","admins":["Admin-B@example.com","admin-a@example.com"]},
+				{"team":"box-ai","admins":["b@example.com","c@example.com"]}
+			]}`,
 		},
 		"empty": {
 			"unused_pvc_audit": `{"items":[]}`,
@@ -55,121 +54,164 @@ func TestRunUsesOnlyThatClustersTeamAdmins(t *testing.T) {
 			"unused_pvc_audit": `{"items":[{"namespace":"test","name":"disk","team":"pay"}]}`,
 		},
 	}
-	sender := &recordingSender{}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	cc := []string{"storage@example.com", "ops@example.com"}
-	_, err := Run(t.Context(), caller, sender, nil, Options{
-		Clusters: []string{"teh1", "inaccessible", "teh2", "empty"}, Cc: cc,
-	}, log)
-	if err == nil {
-		t.Fatal("expected a warning for each unroutable cluster or finding")
+
+	inv := Collect(t.Context(), caller, []string{"teh1", "inaccessible", "teh2", "empty"})
+	if !slices.Equal(inv.Scanned, []string{"empty", "teh1", "teh2"}) {
+		t.Fatalf("scanned = %v", inv.Scanned)
 	}
-	for _, want := range []string{"no owning team", "no admins for team", "inaccessible: list_teams"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("missing warning %q in %v", want, err)
-		}
+	if !strings.Contains(inv.Failed["inaccessible"], "list_teams") {
+		t.Fatalf("failed = %v", inv.Failed)
 	}
-	if len(sender.messages) != 2 {
-		t.Fatalf("sent %d messages, want 2", len(sender.messages))
+	if len(inv.Unowned) != 1 || inv.Unowned[0].Name != "unassigned" {
+		t.Fatalf("unowned = %+v", inv.Unowned)
 	}
-	first, second := sender.messages[0], sender.messages[1]
-	if !slices.Equal(first.To, []string{"admin-a@example.com"}) ||
-		!slices.Equal(second.To, []string{"admin-b@example.com"}) {
-		t.Fatalf("unexpected PVC recipients: %v, %v", first.To, second.To)
+	if !slices.Equal(inv.Admins["pay"], []string{"admin-a@example.com", "admin-b@example.com"}) {
+		t.Fatalf("pay admins = %v", inv.Admins["pay"])
 	}
-	for _, msg := range sender.messages {
-		if !slices.Equal(msg.Cc, cc) {
-			t.Fatalf("CC = %v, want %v", msg.Cc, cc)
-		}
+
+	routing := bestpractice.Routing{
+		Groups: [][]string{{"box", "box-ai"}, {"pay"}, {"quiet"}},
+		Others: []string{"tech-ems@example.com"},
+		Cc:     []string{"storage@example.com"},
 	}
-	if first.Subject != "[teh1] Unused PVC report for pay" {
-		t.Errorf("unexpected subject: %q", first.Subject)
+	ms := Mailings(routing, inv.Claims, inv.Admins)
+	if len(ms) != 2 {
+		t.Fatalf("mailings = %+v", ms)
 	}
-	for _, want := range []string{
-		"Namespace | PVC | Reason | Workload",
-		"app | old-disk | No workload reference | —",
-		"stage | data-db-0 | Workload scaled to zero | StatefulSet db",
-	} {
-		if !strings.Contains(first.Text, want) {
-			t.Errorf("plain-text table is missing %q: %s", want, first.Text)
-		}
+	box, pay := ms[0], ms[1]
+	if !slices.Equal(box.To, []string{"a@example.com", "b@example.com", "c@example.com"}) ||
+		!slices.Equal(pay.To, []string{"admin-a@example.com", "admin-b@example.com"}) {
+		t.Fatalf("unexpected To: box=%v pay=%v", box.To, pay.To)
+	}
+
+	msg := NoticeMessage(pay.Teams, pay.To, pay.Cc, pay.Items)
+	if msg.Subject != "Unused PVC report for pay" || !slices.Equal(msg.Cc, routing.Cc) {
+		t.Fatalf("subject=%q cc=%v", msg.Subject, msg.Cc)
 	}
 	for _, want := range []string{
-		"<table", ">Namespace</th>", ">PVC</th>", ">Reason</th>", ">Workload</th>",
-		">app</td>", ">old-disk</td>", ">No workload reference</td>",
-		">stage</td>", ">data-db-0</td>", ">Workload scaled to zero</td>", ">StatefulSet db</td>",
+		"Cluster | Team | Namespace | PVC | Reason | Workload",
+		"teh1 | pay | app | old-disk | No workload reference | —",
+		"teh1 | pay | stage | data-db-0 | Workload scaled to zero | StatefulSet db",
+		"teh2 | pay | prod | prod-disk | No workload reference | —",
 	} {
-		if !strings.Contains(first.HTML, want) {
-			t.Errorf("HTML table is missing %q: %s", want, first.HTML)
+		if !strings.Contains(msg.Text, want) {
+			t.Errorf("plain-text table missing %q:\n%s", want, msg.Text)
 		}
 	}
-	for _, bodies := range [][2]string{{first.Text, second.Text}, {first.HTML, second.HTML}} {
-		a, b := bodies[0], bodies[1]
-		if !strings.Contains(a, "will be automatically deleted in two weeks") || !strings.Contains(a, "Cloud Service Desk") {
-			t.Errorf("email is missing the deletion notice or support instructions: %s", a)
-		}
-		if strings.Contains(a, "prod-disk") || strings.Contains(a, "unassigned") ||
-			strings.Contains(b, "old-disk") || strings.Contains(b, "private-disk") ||
-			!strings.Contains(b, "prod-disk") {
-			t.Fatalf("claims went to the wrong recipients: %s\n%s", a, b)
+	for _, want := range []string{
+		"<table", ">Cluster</th>", ">Team</th>", ">Namespace</th>", ">PVC</th>", ">Reason</th>", ">Workload</th>",
+		">teh1</td>", ">teh2</td>", ">pay</td>", ">old-disk</td>", ">StatefulSet db</td>",
+	} {
+		if !strings.Contains(msg.HTML, want) {
+			t.Errorf("HTML table missing %q:\n%s", want, msg.HTML)
 		}
 	}
 }
 
-func TestNoticeEmailEscapesTableValues(t *testing.T) {
-	msg := noticeMessage("teh1", "pay&test", nil, []claim{{
-		Namespace: "app", Name: "disk<a>", ScaledBy: []string{"StatefulSet/db&test", "Deployment/web"},
+func TestIntersectDropsResolvedHoldsNewAndKeepsUnverified(t *testing.T) {
+	approved := []Claim{
+		{Cluster: "teh1", Namespace: "app", Name: "still-unused", Team: "pay"},
+		{Cluster: "teh1", Namespace: "app", Name: "now-used", Team: "pay"},
+		{Cluster: "teh2", Namespace: "prod", Name: "unverified-disk", Team: "pay"},
+	}
+	current := []Claim{
+		{Cluster: "teh1", Namespace: "app", Name: "still-unused", Team: "pay"},
+		{Cluster: "teh1", Namespace: "app", Name: "brand-new", Team: "pay"},
+	}
+	send, resolved, held, unverified := Intersect(approved, current, map[string]bool{"teh1": true})
+	if resolved != 1 || held != 1 || unverified != 1 || len(send) != 2 {
+		t.Fatalf("send=%+v resolved=%d held=%d unverified=%d", send, resolved, held, unverified)
+	}
+}
+
+func TestStorePersistsReportsAndLegacySlotFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unused-pvcs.json")
+	slot := time.Date(2026, 12, 6, 6, 0, 0, 0, time.UTC)
+	if err := os.WriteFile(path, []byte(`{"lastSlot":"2026-12-06T06:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := NewStore(path, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.LastSlot().Equal(slot) {
+		t.Fatalf("LastSlot = %v, want %v", s.LastSlot(), slot)
+	}
+
+	now := slot.Add(time.Hour)
+	first := &Report{Claims: []Claim{{Cluster: "teh1", Namespace: "ns", Name: "pvc-1", Team: "pay"}}, Scanned: []string{"teh1"}}
+	if sup, err := s.Add(first, now); err != nil || len(sup) != 0 || !strings.HasPrefix(first.ID, "pvc-") {
+		t.Fatalf("first Add: sup=%+v err=%v id=%q", sup, err, first.ID)
+	}
+
+	second := &Report{Claims: []Claim{{Cluster: "teh1", Namespace: "ns", Name: "pvc-2", Team: "pay"}}, Scanned: []string{"teh1"}}
+	sup, err := s.Add(second, now.Add(time.Minute))
+	if err != nil || len(sup) != 1 || sup[0].ID != first.ID {
+		t.Fatalf("second Add: sup=%+v err=%v", sup, err)
+	}
+
+	reloaded, err := NewStore(path, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotFirst, err := reloaded.Get(first.ID, now.Add(2*time.Minute))
+	if err != nil || gotFirst.Status != bestpractice.StatusExpired || gotFirst.SupersededBy != second.ID {
+		t.Fatalf("reloaded first = %+v, err=%v", gotFirst, err)
+	}
+	gotSecond, ok := reloaded.Latest(now.Add(26 * time.Hour))
+	if !ok || gotSecond.Status != bestpractice.StatusExpired {
+		t.Fatalf("expired latest = %+v (ok=%v)", gotSecond, ok)
+	}
+}
+
+func TestPreviewRenderingAndNoticeEscaping(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	r := Report{
+		ID:      "pvc-abcd",
+		Created: now,
+		Expires: now.Add(48 * time.Hour),
+		Status:  bestpractice.StatusPending,
+		Claims: []Claim{
+			{Cluster: "teh1", Team: "pay", Namespace: "app", Name: "old-disk"},
+			{Cluster: "teh2", Team: "ride", Namespace: "ns", Name: "r-disk"},
+		},
+		Unowned:     []Claim{{Cluster: "teh1", Namespace: "other", Name: "unassigned"}},
+		Admins:      map[string][]string{"pay": {"pay@example.com"}},
+		Scanned:     []string{"teh1", "teh2"},
+		Failed:      map[string]string{"ts2": "dial timeout"},
+		LabelErrors: map[string]string{"teh1": "label timeout"},
+	}
+	rt := bestpractice.Routing{
+		Groups: [][]string{{"pay"}},
+		Others: []string{"ems@example.com"},
+		Cc:     []string{"cto@example.com"},
+	}
+	root := PreviewRoot(r, rt, time.UTC)
+	for _, want := range []string{"Unused PVC report `pvc-abcd`", "2 unused PVCs for 2 teams in 2 emails", "1 with no owning team", "1 failed: ts2", "report approve pvc-abcd"} {
+		if !strings.Contains(root, want) {
+			t.Errorf("PreviewRoot missing %q:\n%s", want, root)
+		}
+	}
+	detail := PreviewDetail(r, rt)
+	for _, want := range []string{"| pay | pay | 1 | pay@example.com |", "| other teams | 1 teams in no group | 1 | ems@example.com |", "unassigned", "label timeout", "dial timeout"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("PreviewDetail missing %q:\n%s", want, detail)
+		}
+	}
+
+	msg := NoticeMessage([]string{"pay&test"}, nil, nil, []Claim{{
+		Cluster: "teh<1>", Namespace: "app", Name: "disk<a>", Team: "pay&test", ScaledBy: []string{"StatefulSet/db&test", "Deployment/web"},
 	}})
-	if !strings.Contains(msg.HTML, "pay&amp;test") || !strings.Contains(msg.HTML, "disk&lt;a&gt;") ||
+	if !strings.Contains(msg.HTML, "teh&lt;1&gt;") || !strings.Contains(msg.HTML, "pay&amp;test") || !strings.Contains(msg.HTML, "disk&lt;a&gt;") ||
 		!strings.Contains(msg.HTML, "StatefulSet db&amp;test, Deployment web") {
 		t.Errorf("HTML values were not escaped: %s", msg.HTML)
 	}
-	if !strings.Contains(msg.Text, "1 unused persistent volume claim (PVC)") ||
-		!strings.Contains(msg.Text, "disk<a>") {
-		t.Errorf("unexpected plain text: %s", msg.Text)
-	}
-}
-
-func TestRunRoutesTheSameTeamReportsOnlyToRequester(t *testing.T) {
-	const requester = "requester@example.com"
-	caller := fakeCaller{
-		"teh1": {
-			"unused_pvc_audit": `{"items":[{"namespace":"app","name":"disk","team":"pay"},{"namespace":"app","name":"data-db","team":"core"}]}`,
-			"list_teams":       `{"teams":[{"team":"pay","admins":["pay@example.com"]},{"team":"core","admins":["core@example.com"]}]}`,
-		},
-		"teh2": {"unused_pvc_audit": `{"items":[]}`},
-	}
-	sender := &recordingSender{}
-	opts := Options{Clusters: []string{"teh1", "teh2"}, Cc: []string{"ops@example.com"}}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if sent, err := Run(t.Context(), caller, sender, nil, opts, log); err != nil || sent != 2 {
-		t.Fatalf("scheduled run: sent %d, error %v", sent, err)
-	}
-	scheduled := sender.messages
-	sender.messages = nil
-	var labeled []string
-	labels := &Labeler{clients: make(map[string]labelToolClient)}
-	for _, cluster := range opts.Clusters {
-		labels.clients[cluster] = labelCall(func(tool string, _ map[string]any) (string, error) {
-			if tool != labelTool || len(sender.messages) != 0 {
-				t.Fatalf("unexpected label tool call %q, sent %d messages", tool, len(sender.messages))
-			}
-			labeled = append(labeled, cluster)
-			return `{"labeled":1,"cleared":0,"failed":0}`, nil
-		})
-	}
-	opts.Recipient = requester
-	sent, err := Run(t.Context(), caller, sender, labels, opts, log)
-	if err != nil || sent != 2 || len(sender.messages) != 2 || !slices.Equal(labeled, opts.Clusters) {
-		t.Fatalf("manual run: sent %d, labeled %v, error %v", sent, labeled, err)
-	}
-	for i, msg := range sender.messages {
-		want := scheduled[i]
-		if !slices.Equal(msg.To, []string{requester}) || len(msg.Cc) != 0 {
-			t.Fatalf("test report recipients: To %v, Cc %v", msg.To, msg.Cc)
-		}
-		if msg.Subject != want.Subject || msg.Text != want.Text || msg.HTML != want.HTML {
-			t.Fatal("manual report does not match the scheduled team report")
-		}
+	many := NoticeMessage([]string{"a", "b", "c", "d"}, nil, nil, []Claim{
+		{Cluster: "teh1", Team: "a", Namespace: "ns", Name: "pvc-1"},
+		{Cluster: "teh2", Team: "b", Namespace: "ns", Name: "pvc-2"},
+	})
+	if many.Subject != "Unused PVC report for 4 teams" || !strings.Contains(many.Text, "Hi teams,") {
+		t.Errorf("many teams subject/greeting = %q\n%s", many.Subject, many.Text)
 	}
 }

@@ -257,22 +257,30 @@ Three exemption classes:
   receives it. Recipients are not checked against mcp-authz: a group's admins
   see every team in that group, and `others` and `cc` see whatever they get.
 - **Unused PVC report.** When `unusedPVCs.enabled` is set, the bot automatically
-  emails each affected team's admins on `unusedPVCs.schedule`. It accepts daily,
-  weekly, or biweekly slots in `schedules.timezone` and defaults to every other
-  Saturday at 06:00. The report finds PVCs with no workload
-  reference and PVCs referenced only by workloads scaled to zero. An existing
-  Pod using the PVC keeps it out of the report. Each email covers one cluster
-  and includes the namespace, PVC name, and reason. It gives teams two weeks'
-  notice of automatic deletion and directs them to the Cloud Service Desk if
-  they still need a claim. Automatic cleanup is handled separately.
+  builds an unused PVC report on `unusedPVCs.schedule` and posts a preview to
+  `unusedPVCs.adminChannel` (falling back to `bestPractice.adminChannel`). It
+  accepts daily, weekly, or biweekly slots in `schedules.timezone` and defaults
+  to every other Saturday at 06:00. A slot missed by more than
+  `unusedPVCs.catchUp` is skipped and that channel is told. Nothing is emailed
+  until a cluster-admin runs `report approve <id>` there: the bot then re-scans
+  each cluster, drops claims resolved meanwhile, holds new ones for the next
+  report, and emails what remains through `mail` (SMTP). `report reject|exclude|preview|run|resend|status`
+  work the same way as for the best-practice report. The report finds PVCs with
+  no workload reference and PVCs referenced only by workloads scaled to zero. An
+  existing Pod using the PVC keeps it out of the report. `unusedPVCs.recipients`
+  routes it like `bestPractice.recipients`: each group of teams gets one email
+  across all configured clusters, to the union of its teams' admins; teams in no
+  group share one email to `others`; `cc` is on every email. Each email includes
+  the cluster, team, namespace, PVC name, reason, and workload. It gives teams two
+  weeks' notice of automatic deletion and directs them to the Cloud Service Desk
+  if they still need a claim. Automatic cleanup is handled separately.
   Set `unusedPVCs.path` to a separate file on the bot's persistent volume.
   Set `unusedPVCs.clusters` to agent cluster names to limit the scan, and use
   the existing `mail` settings for SMTP. With report email configured, a
-  cluster admin can run `@bot report run pvc` to run the same job once on the
-  configured clusters. It syncs labels and sends the same team reports only to
-  the requesting admin’s Mattermost profile address. It requires cluster-admin
-  access to every selected cluster and works while the schedule is off.
-  Labeling uses the configured `unusedPVCs.labelEndpoints`.
+  cluster admin can run `@bot report run pvc` to build a preview on demand in
+  the admin channel (requiring cluster-admin access to every selected cluster,
+  even while the schedule is off). Labeling uses the configured
+  `unusedPVCs.labelEndpoints`.
   Deploy this bot version before serving `unused_pvc_audit` on openshift-mcp. The MCP service account also
   needs cluster-wide `list` on `replicationcontrollers` and
   `deploymentconfigs.apps.openshift.io`. The bot logs unreadable clusters

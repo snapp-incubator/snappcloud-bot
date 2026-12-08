@@ -4,10 +4,9 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
-
-	"github.com/snapp-incubator/snappcloud-bot/internal/mail"
 )
 
 type labelCall func(string, map[string]any) (string, error)
@@ -16,55 +15,35 @@ func (f labelCall) CallTool(_ context.Context, tool string, args map[string]any)
 	return f(tool, args)
 }
 
-type selectiveSender struct{}
-
-func (selectiveSender) Send(_ context.Context, msg mail.Message) ([]string, error) {
-	if msg.To[0] == "failed@example.com" {
-		return []string{"failed@example.com"}, nil // SMTP accepted the CC copy only.
-	}
-	return nil, nil
-}
-
-func TestRunLabelsIndependentlyOfEmail(t *testing.T) {
-	caller := fakeCaller{
-		"teh1": {
-			"unused_pvc_audit": `{"items":[
-				{"namespace":"app","name":"disk","uid":"uid-notified","team":"notified"},
-				{"namespace":"app","name":"second","uid":"uid-failed","team":"failed"},
-				{"namespace":"unowned","name":"disk","uid":"uid-unowned"}
-			]}`,
-			"list_teams": `{"teams":[
-				{"team":"notified","admins":["notified@example.com"]},
-				{"team":"failed","admins":["failed@example.com"]}
-			]}`,
-		},
-		"teh2": {"unused_pvc_audit": `{"items":[]}`},
-	}
+func TestSyncLabelsRunsAcrossEnabledClusters(t *testing.T) {
 	calls := make(map[string]int)
 	labeler := &Labeler{clients: make(map[string]labelToolClient)}
 	for _, cluster := range []string{"teh1", "teh2"} {
-		labeler.clients[cluster] = labelCall(func(tool string, args map[string]any) (string, error) {
+		c := cluster
+		labeler.clients[c] = labelCall(func(tool string, args map[string]any) (string, error) {
 			if tool != "sync_unused_pvc_labels" || len(args) != 0 {
 				t.Fatalf("unexpected tool call %s: %+v", tool, args)
 			}
-			calls[cluster]++
-			return `{"labeled":0,"cleared":0,"failed":0}`, nil
+			calls[c]++
+			if c == "teh2" {
+				return `{"labeled":1,"cleared":0,"failed":2}`, nil
+			}
+			return `{"labeled":2,"cleared":1,"failed":0}`, nil
 		})
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	clusters := []string{"teh1", "teh2"}
-	_, err := Run(t.Context(), caller, selectiveSender{}, labeler, Options{Clusters: clusters, Cc: []string{"ops@example.com"}}, log)
-	if err == nil || !strings.Contains(err.Error(), "1 recipients rejected") {
-		t.Fatalf("expected failed delivery to be reported, got %v", err)
+	errs := SyncLabels(t.Context(), labeler, []string{"teh1", "teh2", "teh3"}, log)
+	if calls["teh1"] != 1 || calls["teh2"] != 1 || calls["teh3"] != 0 {
+		t.Fatalf("unexpected sync calls: %v", calls)
 	}
-	if calls["teh1"] != 1 || calls["teh2"] != 1 {
-		t.Fatalf("expected label sync on both clusters, got %v", calls)
+	if len(errs) != 1 || !strings.Contains(errs["teh2"], "2 PVC label updates failed") {
+		t.Fatalf("unexpected label errors: %v", errs)
 	}
-	if _, err := Run(t.Context(), nil, nil, labeler, Options{Clusters: clusters}, log); err != nil {
-		t.Fatal(err)
+	if empty := SyncLabels(t.Context(), nil, []string{"teh1"}, log); len(empty) != 0 {
+		t.Fatalf("nil labeler returned errors: %v", empty)
 	}
-	if calls["teh1"] != 2 || calls["teh2"] != 2 {
-		t.Fatalf("expected label sync with no mailer, got %v", calls)
+	if !slices.Equal([]int{calls["teh1"], calls["teh2"]}, []int{1, 1}) {
+		t.Fatalf("calls changed unexpectedly: %v", calls)
 	}
 }
 

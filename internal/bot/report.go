@@ -241,17 +241,17 @@ func (s *Service) reportCommand(ctx context.Context, identity string, p mattermo
 		return false, ""
 	}
 	args := fields[min(len(fields), 2):]
-	if sub == "run" && (len(args) != 1 || args[0] != "bestpractice") {
+	if sub == "run" && (len(args) != 1 || (args[0] != "bestpractice" && args[0] != "pvc")) {
 		return true, "Use `report run bestpractice` or `report run pvc`."
 	}
-	if s.report == nil {
+	if s.report == nil && s.pvc == nil {
 		if sub == "run" {
-			return true, "The best-practice report is unavailable on this bot."
+			return true, "No report feature is enabled on this bot."
 		}
 		return false, ""
 	}
 
-	if !p.IsDirect() && p.ChannelID != s.report.AdminChannel {
+	if !p.IsDirect() && !s.isReportChannel(p.ChannelID) {
 		return true, "Report commands work in the cloud-admin report channel, or in a direct message with me."
 	}
 	scope, err := s.resolver.Resolve(ctx, identity)
@@ -259,19 +259,66 @@ func (s *Service) reportCommand(ctx context.Context, identity string, p mattermo
 		return true, msgBackendError
 	}
 	if !scope.HasClusterWide() {
-		return true, "The best-practice report is for cluster-admins: a preview lists every team's findings."
+		return true, "Reports are for cluster-admins: a preview lists every team's findings."
 	}
 
 	switch sub {
 	case "status":
-		return true, s.reportStatus()
+		return true, s.allReportStatus()
 	case "run":
+		if args[0] == "pvc" {
+			if s.pvc == nil {
+				return true, "The PVC report is unavailable on this bot."
+			}
+			if msg, ok := s.reportChannelCheck(p, s.pvc.AdminChannel); !ok {
+				return true, msg
+			}
+			if !s.hasPVCAdminAccess(scope) {
+				return true, "The PVC report requires cluster-admin access to every configured PVC report cluster."
+			}
+			return true, s.pvcRunCommand(p)
+		}
+		if s.report == nil {
+			return true, "The best-practice report is unavailable on this bot."
+		}
+		if msg, ok := s.reportChannelCheck(p, s.report.AdminChannel); !ok {
+			return true, msg
+		}
 		return true, s.reportRun(p)
 	}
 	if len(args) == 0 {
 		return true, fmt.Sprintf("Which report? `report %s <id>` — `report status` shows the latest.", sub)
 	}
 	id := args[0]
+	if s.isPVCReportID(id) {
+		if msg, ok := s.reportChannelCheck(p, s.pvc.AdminChannel); !ok {
+			return true, msg
+		}
+		if !s.hasPVCAdminAccess(scope) {
+			return true, "The PVC report requires cluster-admin access to every configured PVC report cluster."
+		}
+		switch sub {
+		case "approve":
+			return true, s.pvcApprove(identity, id)
+		case "reject":
+			return true, s.pvcReject(ctx, identity, id)
+		case "resend":
+			return true, s.pvcResend(identity, id)
+		case "exclude":
+			return true, s.pvcExclude(id, splitTeams(args[1:]))
+		default: // preview
+			if len(args) < 2 {
+				return true, fmt.Sprintf("Which team? `report preview %s <team>`.", id)
+			}
+			return true, s.pvcPreview(id, args[1])
+		}
+	}
+	if s.report == nil {
+		return true, fmt.Sprintf("❔ No report `%s`. `report status` shows the latest.", id)
+	}
+	if msg, ok := s.reportChannelCheck(p, s.report.AdminChannel); !ok {
+		return true, msg
+	}
 	switch sub {
 	case "approve":
 		return true, s.reportApprove(identity, id)
@@ -288,6 +335,17 @@ func (s *Service) reportCommand(ctx context.Context, identity string, p mattermo
 		// An empty reply means the preview posted itself, with its PDF.
 		return true, s.reportPreview(ctx, p, id, args[1])
 	}
+}
+
+func (s *Service) allReportStatus() string {
+	var parts []string
+	if s.report != nil {
+		parts = append(parts, s.reportStatus())
+	}
+	if s.pvc != nil {
+		parts = append(parts, s.pvcStatusLine())
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func splitTeams(args []string) []string {
@@ -750,12 +808,17 @@ func (s *Service) sendReportEmail(ctx context.Context, r bestpractice.Report, m 
 		To: m.To, Cc: m.Cc, Subject: e.Subject, Text: e.Text, HTML: e.HTML,
 		Attachments: []mail.Attachment{{Name: e.FileName, ContentType: "application/pdf", Data: e.PDF}},
 	}
-	rejected, err := rf.Mailer.Send(ctx, msg)
+	return s.sendEmailWithRetry(ctx, rf.Mailer, "best-practice report", m.Name, msg, rf.RetryWait, d)
+}
+
+func (s *Service) sendEmailWithRetry(ctx context.Context, mailer reportMailer, kind, name string,
+	msg mail.Message, retryWait time.Duration, d *bestpractice.Delivery) string {
+	rejected, err := mailer.Send(ctx, msg)
 	// A 4xx means nothing was sent and the server may take it later, most
 	// often because we are over its rate limit: wait, then send it again.
 	for try := 1; err != nil && mail.Temporary(err) && try <= reportRetries; try++ {
-		wait := time.Duration(try) * rf.RetryWait
-		s.log.Warn("best-practice report: email refused for now; retrying", "email", m.Name,
+		wait := time.Duration(try) * retryWait
+		s.log.Warn(kind+": email refused for now; retrying", "email", name,
 			"in", wait, "try", try, "err", err)
 		select {
 		case <-ctx.Done():
@@ -764,21 +827,21 @@ func (s *Service) sendReportEmail(ctx context.Context, r bestpractice.Report, m 
 		if ctx.Err() != nil {
 			break
 		}
-		rejected, err = rf.Mailer.Send(ctx, msg)
+		rejected, err = mailer.Send(ctx, msg)
 	}
 	if len(rejected) > 0 {
-		s.log.Warn("best-practice report: addresses skipped", "email", m.Name, "addresses", rejected)
+		s.log.Warn(kind+": addresses skipped", "email", name, "addresses", rejected)
 		d.Rejected = append(d.Rejected, rejected...)
 	}
 	if err != nil {
-		s.log.Warn("best-practice report: email failed", "email", m.Name, "err", err)
-		d.SendFailed = append(d.SendFailed, m.Name)
+		s.log.Warn(kind+": email failed", "email", name, "err", err)
+		d.SendFailed = append(d.SendFailed, name)
 		if errors.Is(err, mail.ErrRejected) {
 			return "rejected"
 		}
 		return "send_error"
 	}
-	d.Sent = append(d.Sent, m.Name)
+	d.Sent = append(d.Sent, name)
 	return "sent"
 }
 

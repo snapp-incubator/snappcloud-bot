@@ -27,7 +27,18 @@ var emailTemplate = template.Must(template.New("unused-pvc-email").Parse(`<!doct
 </body></html>
 `))
 
-func noticeMessage(cluster, team string, to []string, claims []claim) mail.Message {
+// NoticeMessage builds the plain-text and HTML email for one routed PVC group.
+func NoticeMessage(teams, to, cc []string, claims []Claim) mail.Message {
+	who := strings.Join(teams, ", ")
+	if len(teams) > 3 {
+		who = fmt.Sprintf("%d teams", len(teams))
+	}
+	greeting := "Hi teams,"
+	if len(teams) == 1 {
+		greeting = fmt.Sprintf("Hi %s team,", teams[0])
+	} else if len(teams) > 1 && len(teams) <= 3 {
+		greeting = fmt.Sprintf("Hi %s teams,", who)
+	}
 	description := "unused persistent volume claims (PVCs)"
 	if len(claims) == 1 {
 		description = "unused persistent volume claim (PVC)"
@@ -37,25 +48,21 @@ func noticeMessage(cluster, team string, to []string, claims []claim) mail.Messa
 		Intro          string
 		DeletionNotice string
 		ReviewRequest  string
-		Columns        [4]string
-		Rows           [][4]string
+		Columns        [6]string
+		Rows           [][6]string
 	}{
-		Greeting:       fmt.Sprintf("Hi %s team,", team),
-		Intro:          fmt.Sprintf("The latest storage scan found %d %s in %s.", len(claims), description, cluster),
+		Greeting:       greeting,
+		Intro:          fmt.Sprintf("The latest storage scan found %d %s.", len(claims), description),
 		DeletionNotice: "The PVCs listed below will be automatically deleted in two weeks.",
-		ReviewRequest:  "If you still need a PVC, contact the Cloud Service Desk before then and include the namespace and PVC name.",
-		Columns:        [4]string{"Namespace", "PVC", "Reason", "Workload"},
-		Rows:           make([][4]string, 0, len(claims)),
+		ReviewRequest:  "If you still need a PVC, contact the Cloud Service Desk before then and include the cluster, namespace, and PVC name.",
+		Columns:        [6]string{"Cluster", "Team", "Namespace", "PVC", "Reason", "Workload"},
+		Rows:           make([][6]string, 0, len(claims)),
 	}
-	subject := fmt.Sprintf("[%s] Unused PVC report for %s", cluster, team)
+	subject := fmt.Sprintf("Unused PVC report for %s", who)
 
 	for _, pvc := range claims {
-		reason, workload := "No workload reference", "—"
-		if len(pvc.ScaledBy) > 0 {
-			reason = "Workload scaled to zero"
-			workload = strings.ReplaceAll(strings.Join(pvc.ScaledBy, ", "), "/", " ")
-		}
-		data.Rows = append(data.Rows, [4]string{pvc.Namespace, pvc.Name, reason, workload})
+		reason, workload := claimReason(pvc)
+		data.Rows = append(data.Rows, [6]string{pvc.Cluster, pvc.Team, pvc.Namespace, pvc.Name, reason, workload})
 	}
 
 	var text strings.Builder
@@ -81,8 +88,16 @@ func noticeMessage(cluster, team string, to []string, claims []claim) mail.Messa
 	}
 	return mail.Message{
 		To:      to,
+		Cc:      cc,
 		Subject: subject,
 		Text:    text.String(),
 		HTML:    markup.String(),
 	}
+}
+
+func claimReason(pvc Claim) (reason, workload string) {
+	if len(pvc.ScaledBy) > 0 {
+		return "Workload scaled to zero", strings.ReplaceAll(strings.Join(pvc.ScaledBy, ", "), "/", " ")
+	}
+	return "No workload reference", "—"
 }

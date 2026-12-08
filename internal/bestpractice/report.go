@@ -381,9 +381,9 @@ func (s *Store) flush() error {
 // back, as schedule ids do.
 const idAlphabet = "abcdefghjkmnpqrstwxyz23456789"
 
-// newID returns a short random id. Caller holds mu.
-func (s *Store) newID() (string, error) {
-	buf := make([]byte, 5)
+// NewReportID generates a short random report ID not present in taken.
+func NewReportID(length int, taken func(string) bool) (string, error) {
+	buf := make([]byte, length)
 	for attempt := 0; attempt < 8; attempt++ {
 		if _, err := rand.Read(buf); err != nil {
 			return "", fmt.Errorf("generate report id: %w", err)
@@ -392,13 +392,21 @@ func (s *Store) newID() (string, error) {
 		for i, b := range buf {
 			id[i] = idAlphabet[int(b)%len(idAlphabet)]
 		}
-		taken := false
-		for _, r := range s.st.Reports {
-			taken = taken || r.ID == string(id)
-		}
-		if !taken {
+		if !taken(string(id)) {
 			return string(id), nil
 		}
 	}
 	return "", errors.New("could not generate a unique report id")
+}
+
+// newID returns a short random id. Caller holds mu.
+func (s *Store) newID() (string, error) {
+	return NewReportID(5, func(id string) bool {
+		for _, r := range s.st.Reports {
+			if r.ID == id {
+				return true
+			}
+		}
+		return false
+	})
 }

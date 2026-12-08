@@ -98,13 +98,22 @@ type BestPractice struct {
 
 // UnusedPVCs configures the scheduled PVC report.
 type UnusedPVCs struct {
-	Enabled      bool     `yaml:"enabled"`
-	Path         string   `yaml:"path"`     // timer state on persistent storage
-	Schedule     string   `yaml:"schedule"` // daily, weekly or biweekly in schedules.timezone
+	Enabled  bool   `yaml:"enabled"`
+	Path     string `yaml:"path"`     // reports and timer state on persistent storage
+	Schedule string `yaml:"schedule"` // daily, weekly or biweekly in schedules.timezone
+	// CatchUp is how late a slot missed during downtime may still fire (default 12h).
+	CatchUp string `yaml:"catchUp"`
+	// ExpireAfter is how long a report waits for approval (default 48h).
+	ExpireAfter string `yaml:"expireAfter"`
+	// AdminChannel is the channel ID where previews are posted and approved.
+	// Defaults to bestPractice.adminChannel when omitted.
+	AdminChannel string   `yaml:"adminChannel"`
 	Clusters     []string `yaml:"clusters"` // defaults to all agent clusters
 	Timeout      string   `yaml:"timeout"`
 	SendInterval string   `yaml:"sendInterval"`
-	Cc           []string `yaml:"cc"` // copied on each team notice
+	Cc           []string `yaml:"cc"` // legacy alias merged into recipients.cc
+	// Recipients routes each PVC report email by team group, matching bestPractice.recipients.
+	Recipients ReportRecipients `yaml:"recipients"`
 	// LabelEndpoints enables the candidate label on the configured clusters.
 	LabelEndpoints map[string]string `yaml:"labelEndpoints"`
 	LabelTokenEnv  string            `yaml:"labelTokenEnv"`
@@ -511,6 +520,9 @@ func (c *Config) validate() error {
 			if path != "" && filepath.Clean(path) == filepath.Clean(pvc.Path) {
 				return fmt.Errorf("unusedPVCs.path must be a separate state file")
 			}
+		}
+		if strings.TrimSpace(c.Mail.Host) != "" && strings.TrimSpace(pvc.AdminChannel) == "" && strings.TrimSpace(c.BestPractice.AdminChannel) == "" {
+			return fmt.Errorf("unusedPVCs.adminChannel (or bestPractice.adminChannel) is required when report emails are enabled")
 		}
 	}
 	return nil

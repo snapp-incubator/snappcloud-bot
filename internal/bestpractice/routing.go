@@ -59,20 +59,28 @@ type Mailing struct {
 	NoAdmins []string
 }
 
-// Mailings splits the findings into emails: the groups in configured order,
-// then the other teams. A group with neither findings nor ignored findings
-// sends nothing: a team whose only finding is ignored still hears about it.
-// When a mailing has nobody in To, the Cc receive it alone.
-func (rt Routing) Mailings(fs []Finding, ignored []IgnoredFinding, admins map[string][]string) []Mailing {
-	byTeam := GroupByTeam(fs)
-	igByTeam := groupIgnored(ignored)
+// TeamGroup is one routed email's recipients and grouped items.
+type TeamGroup[T any] struct {
+	Name     string
+	Teams    []string
+	Items    []T
+	To, Cc   []string
+	NoAdmins []string
+}
+
+// Recipients reports whether the routed group reaches anyone.
+func (g TeamGroup[T]) Recipients() bool { return len(g.To)+len(g.Cc) > 0 }
+
+// RouteByTeam splits per-team items into routed email groups: configured
+// groups in order, then one combined group for all remaining teams.
+func RouteByTeam[T any](rt Routing, byTeam map[string][]T, admins map[string][]string) []TeamGroup[T] {
 	grouped := map[string]bool{}
-	var out []Mailing
+	var out []TeamGroup[T]
 	for _, g := range rt.Groups {
-		m := Mailing{Name: strings.Join(g, ", "), Cc: rt.Cc}
+		m := TeamGroup[T]{Name: strings.Join(g, ", "), Cc: slices.Clone(rt.Cc)}
 		for _, t := range g {
 			grouped[t] = true
-			if len(byTeam[t]) == 0 && len(igByTeam[t]) == 0 {
+			if len(byTeam[t]) == 0 {
 				continue
 			}
 			m.Teams = append(m.Teams, t)
@@ -87,24 +95,56 @@ func (rt Routing) Mailings(fs []Finding, ignored []IgnoredFinding, admins map[st
 		}
 		if len(m.Teams) > 0 {
 			slices.Sort(m.Teams)
-			m.Findings = teamItems(byTeam, m.Teams)
-			m.Ignored = teamItems(igByTeam, m.Teams)
+			m.Items = teamItems(byTeam, m.Teams)
 			out = append(out, m)
 		}
 	}
-	others := Mailing{Name: OthersName, To: rt.Others, Cc: rt.Cc}
-	seen := map[string]bool{}
-	for _, t := range append(sortedKeys(byTeam), sortedKeys(igByTeam)...) {
-		if !grouped[t] && !seen[t] {
-			seen[t] = true
+	others := TeamGroup[T]{Name: OthersName, To: slices.Clone(rt.Others), Cc: slices.Clone(rt.Cc)}
+	for _, t := range sortedKeys(byTeam) {
+		if !grouped[t] && len(byTeam[t]) > 0 {
 			others.Teams = append(others.Teams, t)
 		}
 	}
 	if len(others.Teams) > 0 {
-		slices.Sort(others.Teams)
-		others.Findings = teamItems(byTeam, others.Teams)
-		others.Ignored = teamItems(igByTeam, others.Teams)
+		others.Items = teamItems(byTeam, others.Teams)
 		out = append(out, others)
+	}
+	return out
+}
+
+// Mailings splits the findings into emails: the groups in configured order,
+// then the other teams. A group with neither findings nor ignored findings
+// sends nothing: a team whose only finding is ignored still hears about it.
+// When a mailing has nobody in To, the Cc receive it alone.
+func (rt Routing) Mailings(fs []Finding, ignored []IgnoredFinding, admins map[string][]string) []Mailing {
+	byTeam := GroupByTeam(fs)
+	igByTeam := groupIgnored(ignored)
+	type teamBucket struct {
+		findings []Finding
+		ignored  []IgnoredFinding
+	}
+	buckets := map[string][]teamBucket{}
+	for _, t := range append(sortedKeys(byTeam), sortedKeys(igByTeam)...) {
+		if _, ok := buckets[t]; ok {
+			continue
+		}
+		buckets[t] = []teamBucket{{findings: byTeam[t], ignored: igByTeam[t]}}
+	}
+	groups := RouteByTeam(rt, buckets, admins)
+	out := make([]Mailing, 0, len(groups))
+	for _, g := range groups {
+		m := Mailing{
+			Name:     g.Name,
+			Teams:    g.Teams,
+			To:       g.To,
+			Cc:       g.Cc,
+			NoAdmins: g.NoAdmins,
+		}
+		for _, b := range g.Items {
+			m.Findings = append(m.Findings, b.findings...)
+			m.Ignored = append(m.Ignored, b.ignored...)
+		}
+		out = append(out, m)
 	}
 	return out
 }
