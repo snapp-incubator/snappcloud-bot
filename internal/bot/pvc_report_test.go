@@ -111,12 +111,19 @@ func TestPVCReportRequiresAdminOnAllClustersAndPostsPreviewBeforeApprove(t *test
 		t.Fatalf("wrong channel got %q", got)
 	}
 
+	collects := 0
+	origCollect := f.svc.pvc.Collect
+	f.svc.pvc.Collect = func(ctx context.Context) unusedpvc.Inventory {
+		collects++
+		return origCollect(ctx)
+	}
+
 	reply := f.say(t, "admin@snapp.cab", adminChannel, "report run pvc")
 	if !strings.Contains(reply, "nothing goes to any team until someone approves it") {
 		t.Fatalf("unexpected run reply: %s", reply)
 	}
-	if f.syncs != 1 {
-		t.Fatalf("SyncLabels called %d times, want 1", f.syncs)
+	if f.syncs != 1 || collects != 1 {
+		t.Fatalf("SyncLabels=%d Collect=%d, want 1 each", f.syncs, collects)
 	}
 	if len(f.mail.sent) != 0 {
 		t.Fatalf("emails sent before approval: %+v", f.mail.sent)
@@ -134,21 +141,21 @@ func TestPVCReportRequiresAdminOnAllClustersAndPostsPreviewBeforeApprove(t *test
 		}
 	}
 
-	// Simulate one PVC resolved and one new PVC appearing before approval.
+	// Mutate live inventory before approval; approval sends the previewed claims without re-checking.
 	f.inv.Claims = []unusedpvc.Claim{
-		{Cluster: "teh1", Team: "pay", Namespace: "pay-prod", Name: "old-disk"},
 		{Cluster: "teh1", Team: "pay", Namespace: "pay-prod", Name: "brand-new"},
-		{Cluster: "teh1", Team: "ops", Namespace: "ops-prod", Name: "unused-vol"},
 	}
 
 	approveReply := f.say(t, "admin@snapp.cab", adminChannel, "report approve "+r.ID)
 	if !strings.Contains(approveReply, "Approved") {
 		t.Fatalf("unexpected approve reply: %s", approveReply)
 	}
+	if collects != 1 {
+		t.Fatalf("Collect called %d times after approve, want 1", collects)
+	}
 
 	sent := f.latest(t)
-	if sent.Status != bestpractice.StatusSent || sent.Delivery == nil ||
-		sent.Delivery.Resolved != 1 || sent.Delivery.Held != 1 {
+	if sent.Status != bestpractice.StatusSent || sent.Delivery == nil {
 		t.Fatalf("unexpected delivery: %+v", sent.Delivery)
 	}
 	pay := f.mail.to("alice@snapp.cab")
@@ -159,7 +166,7 @@ func TestPVCReportRequiresAdminOnAllClustersAndPostsPreviewBeforeApprove(t *test
 	if !slices.Equal(pay[0].Cc, []string{"cto@snapp.cab"}) || !slices.Equal(others[0].Cc, []string{"cto@snapp.cab"}) {
 		t.Fatalf("missing CC: pay=%v others=%v", pay[0].Cc, others[0].Cc)
 	}
-	if !strings.Contains(pay[0].Text, "old-disk") || strings.Contains(pay[0].Text, "db-0") || strings.Contains(pay[0].Text, "brand-new") {
+	if !strings.Contains(pay[0].Text, "old-disk") || !strings.Contains(pay[0].Text, "db-0") || strings.Contains(pay[0].Text, "brand-new") {
 		t.Fatalf("unexpected claims in pay email:\n%s", pay[0].Text)
 	}
 }
@@ -191,7 +198,7 @@ func TestPVCReportExcludeRejectResendAndStatus(t *testing.T) {
 	if d := f.latest(t).Delivery; !slices.Equal(d.SendFailed, []string{"pay"}) {
 		t.Fatalf("expected pay to fail delivery, got %+v", d)
 	}
-	if got := f.say(t, "admin@snapp.cab", adminChannel, "report resend "+id2); !strings.Contains(got, "sending again pay") {
+	if got := f.say(t, "admin@snapp.cab", adminChannel, "report resend "+id2); !strings.Contains(got, "Sending again pay") {
 		t.Fatalf("resend reply = %q", got)
 	}
 	r := f.latest(t)

@@ -25,11 +25,6 @@ type Claim struct {
 	ScaledBy  []string `json:"scaledBy,omitempty"`
 }
 
-// Key uniquely identifies a PVC claim across scans.
-func (c Claim) Key() string {
-	return c.Cluster + "/" + c.Namespace + "/" + c.Name
-}
-
 // Inventory is one collection of unused PVCs and team admins across clusters.
 type Inventory struct {
 	Claims  []Claim
@@ -110,35 +105,6 @@ func Collect(ctx context.Context, caller bestpractice.Caller, clusters []string)
 	sortClaims(inv.Unowned)
 	inv.Admins = bestpractice.MergeTeamAdmins(allTeams...)
 	return inv
-}
-
-// Intersect keeps approved claims that are still unused on re-check.
-// Resolved claims are dropped, new claims are held, and claims on clusters
-// that could not be re-checked are sent as previewed.
-func Intersect(approved, current []Claim, rechecked map[string]bool) (send []Claim, resolved, held, unverified int) {
-	cur := make(map[string]Claim, len(current))
-	for _, c := range current {
-		cur[c.Key()] = c
-	}
-	seen := make(map[string]bool, len(approved))
-	for _, c := range approved {
-		seen[c.Key()] = true
-		switch live, ok := cur[c.Key()]; {
-		case !rechecked[c.Cluster]:
-			send = append(send, c)
-			unverified++
-		case ok:
-			send = append(send, live)
-		default:
-			resolved++
-		}
-	}
-	for k, c := range cur {
-		if !seen[k] && rechecked[c.Cluster] {
-			held++
-		}
-	}
-	return send, resolved, held, unverified
 }
 
 // GroupByTeam splits claims by owning team.

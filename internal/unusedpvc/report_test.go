@@ -89,6 +89,8 @@ func TestCollectMergesAdminsAndIsolatesFailedClusters(t *testing.T) {
 		t.Fatalf("subject=%q cc=%v", msg.Subject, msg.Cc)
 	}
 	for _, want := range []string{
+		"If you need the data, please take it or attach the PVC to a pod.",
+		"If a PVC stays in this same state after 2 weeks, we'll remove it.",
 		"Cluster | Team | Namespace | PVC | Reason | Workload",
 		"teh1 | pay | app | old-disk | No workload reference | —",
 		"teh1 | pay | stage | data-db-0 | Workload scaled to zero | StatefulSet db",
@@ -105,22 +107,6 @@ func TestCollectMergesAdminsAndIsolatesFailedClusters(t *testing.T) {
 		if !strings.Contains(msg.HTML, want) {
 			t.Errorf("HTML table missing %q:\n%s", want, msg.HTML)
 		}
-	}
-}
-
-func TestIntersectDropsResolvedHoldsNewAndKeepsUnverified(t *testing.T) {
-	approved := []Claim{
-		{Cluster: "teh1", Namespace: "app", Name: "still-unused", Team: "pay"},
-		{Cluster: "teh1", Namespace: "app", Name: "now-used", Team: "pay"},
-		{Cluster: "teh2", Namespace: "prod", Name: "unverified-disk", Team: "pay"},
-	}
-	current := []Claim{
-		{Cluster: "teh1", Namespace: "app", Name: "still-unused", Team: "pay"},
-		{Cluster: "teh1", Namespace: "app", Name: "brand-new", Team: "pay"},
-	}
-	send, resolved, held, unverified := Intersect(approved, current, map[string]bool{"teh1": true})
-	if resolved != 1 || held != 1 || unverified != 1 || len(send) != 2 {
-		t.Fatalf("send=%+v resolved=%d held=%d unverified=%d", send, resolved, held, unverified)
 	}
 }
 

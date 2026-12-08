@@ -67,18 +67,8 @@ type Delivery struct {
 	Unrouted []string `json:"unrouted,omitempty"`
 	// Rejected are the addresses that were skipped: the mail server refused
 	// them, or they are not addresses.
-	Rejected []string `json:"rejected,omitempty"`
-	// RecheckFailed are the clusters the approval could not scan again, with
-	// why; their findings were sent as previewed (Unverified).
-	RecheckFailed map[string]string `json:"recheckFailed,omitempty"`
-	// Resolved were in the preview but gone on the re-check; Held are new
-	// since the preview, and wait for the next report's approval.
-	Resolved int `json:"resolved"`
-	Held     int `json:"held"`
-	// Unverified were sent as previewed because their cluster could not be
-	// read again.
-	Unverified  int  `json:"unverified"`
-	Interrupted bool `json:"interrupted,omitempty"`
+	Rejected    []string `json:"rejected,omitempty"`
+	Interrupted bool     `json:"interrupted,omitempty"`
 }
 
 // Teams returns the teams a report has findings for, excluded ones left out.
@@ -117,36 +107,6 @@ func (r Report) SendableIgnored() []IgnoredFinding {
 		}
 	}
 	return out
-}
-
-// Intersect keeps the approved findings that the re-check still sees. A
-// finding fixed since the preview is dropped; one that is new since the
-// preview is held, because nobody approved it. Findings on clusters the
-// re-check could not read are sent as previewed.
-func Intersect(approved, current []Finding, rechecked map[string]bool) (send []Finding, resolved, held, unverified int) {
-	cur := make(map[string]Finding, len(current))
-	for _, f := range current {
-		cur[f.Key()] = f
-	}
-	seen := make(map[string]bool, len(approved))
-	for _, f := range approved {
-		seen[f.Key()] = true
-		switch c, ok := cur[f.Key()]; {
-		case !rechecked[f.Cluster]:
-			send = append(send, f)
-			unverified++
-		case ok:
-			send = append(send, c)
-		default:
-			resolved++
-		}
-	}
-	for k, f := range cur {
-		if !seen[k] && rechecked[f.Cluster] {
-			held++
-		}
-	}
-	return send, resolved, held, unverified
 }
 
 // ErrNotFound means no report has that id.

@@ -247,7 +247,7 @@ func (s *Service) pvcApprove(identity, id string) string {
 	for _, m := range mailings {
 		teams += len(m.Teams)
 	}
-	return fmt.Sprintf("✅ Approved `%s`. Re-checking the clusters, then sending %d emails for %d teams; "+
+	return fmt.Sprintf("✅ Approved `%s`. Sending %d emails for %d teams; "+
 		"the result posts in the report thread.", id, len(mailings), teams)
 }
 
@@ -356,8 +356,8 @@ func (s *Service) deliverPVCReport(ctx context.Context, id, by string) error {
 		return err
 	}
 
-	send, d := s.recheckPVCReport(ctx, r)
-	s.sendPVCMailings(ctx, unusedpvc.Mailings(pf.Routing, send, r.Admins), d)
+	d := &bestpractice.Delivery{}
+	s.sendPVCMailings(ctx, unusedpvc.Mailings(pf.Routing, r.Sendable(), r.Admins), d)
 
 	r, err = pf.Store.Update(id, pf.now(), func(r *unusedpvc.Report) error {
 		r.Status, r.Delivery = bestpractice.StatusSent, d
@@ -373,26 +373,6 @@ func (s *Service) deliverPVCReport(ctx context.Context, id, by string) error {
 		_ = s.post(ctx, pf.AdminChannel, r.RootID, unusedpvc.DeliverySummary(r, pf.Location))
 	}
 	return nil
-}
-
-func (s *Service) recheckPVCReport(ctx context.Context, r unusedpvc.Report) ([]unusedpvc.Claim, *bestpractice.Delivery) {
-	pf := s.pvc
-	inv := pf.Collect(ctx)
-	var current []unusedpvc.Claim
-	for _, c := range inv.Claims {
-		if c.Team != "" && !contains(r.Excluded, c.Team) {
-			current = append(current, c)
-		}
-	}
-	send, resolved, held, unverified := unusedpvc.Intersect(r.Sendable(), current, toSet(inv.Scanned))
-	d := &bestpractice.Delivery{Resolved: resolved, Held: held, Unverified: unverified}
-	if len(inv.Failed) > 0 {
-		d.RecheckFailed = inv.Failed
-		for c, err := range inv.Failed {
-			s.log.Warn("unused PVC report: re-check failed; sending as previewed", "report", r.ID, "cluster", c, "err", err)
-		}
-	}
-	return send, d
 }
 
 func (s *Service) sendPVCMailings(ctx context.Context, ms []bestpractice.TeamGroup[unusedpvc.Claim], d *bestpractice.Delivery) {
@@ -442,7 +422,7 @@ func (s *Service) pvcResend(identity, id string) string {
 	if len(d.SendFailed) > 0 && !d.Interrupted {
 		what = strings.Join(d.SendFailed, ", ")
 	}
-	return fmt.Sprintf("🔁 Re-checking the clusters, then sending again %s; the result posts in the report thread.", what)
+	return fmt.Sprintf("🔁 Sending again %s; the result posts in the report thread.", what)
 }
 
 func (s *Service) resendPVCReport(ctx context.Context, id, by string) error {
@@ -459,10 +439,9 @@ func (s *Service) resendPVCReport(ctx context.Context, id, by string) error {
 	}
 	old := *r.Delivery
 
-	send, _ := s.recheckPVCReport(ctx, r)
 	var todo []bestpractice.TeamGroup[unusedpvc.Claim]
 	now := map[string]bool{}
-	for _, m := range unusedpvc.Mailings(pf.Routing, send, r.Admins) {
+	for _, m := range unusedpvc.Mailings(pf.Routing, r.Sendable(), r.Admins) {
 		now[m.Name] = true
 		if !contains(old.Sent, m.Name) {
 			todo = append(todo, m)
@@ -496,7 +475,7 @@ func (s *Service) resendPVCReport(ctx context.Context, id, by string) error {
 	if r.RootID != "" {
 		head := fmt.Sprintf("🔁 Resend by %s: %d of the %d emails tried went out.\n\n", by, len(run.Sent), len(todo))
 		if len(todo) == 0 {
-			head = fmt.Sprintf("🔁 Resend by %s: nothing left to send; the PVCs of the emails that failed are resolved.\n\n", by)
+			head = fmt.Sprintf("🔁 Resend by %s: nothing left to send.\n\n", by)
 		}
 		_ = s.post(ctx, pf.AdminChannel, r.RootID, head+unusedpvc.DeliverySummary(r, pf.Location))
 	}

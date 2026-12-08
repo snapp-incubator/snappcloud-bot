@@ -231,15 +231,13 @@ Three exemption classes:
   missed by more than `bestPractice.catchUp` is skipped, and that channel is
   told so someone can use `report run bestpractice`. Nothing is
   sent until a cluster-admin says `report approve <id>` there: the bot then
-  scans again, sends only what is still true (what was fixed meanwhile is
-  dropped, what is new waits for the next report), and emails it through `mail`
-  (SMTP), with the findings and their fixes in a PDF. `bestPractice.recipients`
-  routes it: each group of teams gets one email, to its teams' admins; the
-  teams in no group share one email to `others`; `cc` is on every email.
-  Emails go `bestPractice.sendInterval` apart (default 15s) to stay under the
-  mail server's rate limit; one the server refuses for now (a 4xx) is retried
-  after 1m, 2m and 3m. `report resend <id>` sends again, after another
-  re-check, the emails of a sent report that did not go out.
+  emails it through `mail` (SMTP), with the findings and their fixes in a PDF.
+  `bestPractice.recipients` routes it: each group of teams gets one email, to
+  its teams' admins; the teams in no group share one email to `others`; `cc` is
+  on every email. Emails go `bestPractice.sendInterval` apart (default 15s) to
+  stay under the mail server's rate limit; one the server refuses for now (a
+  4xx) is retried after 1m, 2m and 3m. `report resend <id>` sends again the
+  emails of a sent report that did not go out.
   `report reject|exclude|preview|run|status` do what they say. Teams accept a
   finding by asking the bot: `ignore <cluster>/<namespace>/<kind>/<name> <rule>
   reason: <why>`, in English, for a finding in a recent report, in a namespace
@@ -262,18 +260,18 @@ Three exemption classes:
   accepts daily, weekly, or biweekly slots in `schedules.timezone` and defaults
   to every other Saturday at 06:00. A slot missed by more than
   `unusedPVCs.catchUp` is skipped and that channel is told. Nothing is emailed
-  until a cluster-admin runs `report approve <id>` there: the bot then re-scans
-  each cluster, drops claims resolved meanwhile, holds new ones for the next
-  report, and emails what remains through `mail` (SMTP). `report reject|exclude|preview|run|resend|status`
+  until a cluster-admin runs `report approve <id>` there: the bot then emails
+  the previewed claims through `mail` (SMTP). `report reject|exclude|preview|run|resend|status`
   work the same way as for the best-practice report. The report finds PVCs with
   no workload reference and PVCs referenced only by workloads scaled to zero. An
   existing Pod using the PVC keeps it out of the report. `unusedPVCs.recipients`
   routes it like `bestPractice.recipients`: each group of teams gets one email
   across all configured clusters, to the union of its teams' admins; teams in no
   group share one email to `others`; `cc` is on every email. Each email includes
-  the cluster, team, namespace, PVC name, reason, and workload. It gives teams two
-  weeks' notice of automatic deletion and directs them to the Cloud Service Desk
-  if they still need a claim. Automatic cleanup is handled separately.
+  the cluster, team, namespace, PVC name, reason, and workload. It kindly asks
+  teams to take any needed data or attach the PVC to a pod, gives 2 weeks'
+  notice before removing PVCs that remain in that state, and directs them to
+  the Cloud Service Desk if they need help. Automatic cleanup is handled separately.
   Set `unusedPVCs.path` to a separate file on the bot's persistent volume.
   Set `unusedPVCs.clusters` to agent cluster names to limit the scan, and use
   the existing `mail` settings for SMTP. With report email configured, a

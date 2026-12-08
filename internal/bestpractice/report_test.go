@@ -12,18 +12,6 @@ func finding(cluster, team, name string) Finding {
 		Kind: "PodDisruptionBudget", Name: name, Team: team}
 }
 
-func TestIntersect(t *testing.T) {
-	approved := []Finding{finding("a", "pay", "fixed"), finding("a", "pay", "still"), finding("b", "pay", "unread")}
-	current := []Finding{finding("a", "pay", "still"), finding("a", "pay", "new")}
-	send, resolved, held, unverified := Intersect(approved, current, map[string]bool{"a": true})
-	if len(send) != 2 || send[0].Name != "still" || send[1].Name != "unread" {
-		t.Errorf("send = %+v", send)
-	}
-	if resolved != 1 || held != 1 || unverified != 1 {
-		t.Errorf("resolved=%d held=%d unverified=%d, want 1 1 1", resolved, held, unverified)
-	}
-}
-
 func TestStoreLifecycle(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bp.json")
 	s := NewStore(path, 48*time.Hour)

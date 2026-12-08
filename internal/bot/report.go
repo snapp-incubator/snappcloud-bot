@@ -451,7 +451,7 @@ func (s *Service) reportApprove(identity, id string) string {
 	}); msg != "" {
 		return msg
 	}
-	return fmt.Sprintf("✅ Approved `%s`. Re-checking the clusters, then sending %d emails for %d teams; "+
+	return fmt.Sprintf("✅ Approved `%s`. Sending %d emails for %d teams; "+
 		"the result posts in the report thread.", id, len(mailings), mailingTeams(mailings))
 }
 
@@ -607,8 +607,7 @@ func orNone(xs []string) string {
 	return strings.Join(xs, ", ")
 }
 
-// deliverReport re-checks the clusters and sends the approved findings that
-// still hold, one email per team admin.
+// deliverReport sends the approved report's emails, one per routed team group.
 func (s *Service) deliverReport(ctx context.Context, id, by string) error {
 	rf := s.report
 	now := rf.now()
@@ -623,8 +622,8 @@ func (s *Service) deliverReport(ctx context.Context, id, by string) error {
 		return err
 	}
 
-	send, d := s.recheckReport(ctx, r)
-	s.sendMailings(ctx, r, rf.Routing.Mailings(send, rf.ignoredToMail(r), r.Admins), d)
+	d := &bestpractice.Delivery{}
+	s.sendMailings(ctx, r, rf.Routing.Mailings(r.Sendable(), rf.ignoredToMail(r), r.Admins), d)
 
 	r, err = rf.Store.Update(id, rf.now(), func(r *bestpractice.Report) error {
 		r.Status, r.Delivery = bestpractice.StatusSent, d
@@ -641,31 +640,6 @@ func (s *Service) deliverReport(ctx context.Context, id, by string) error {
 		_ = s.post(ctx, rf.AdminChannel, r.RootID, bestpractice.DeliverySummary(r, rf.Location))
 	}
 	return nil
-}
-
-// recheckReport scans the clusters again and keeps only what the admin
-// approved and is still true. The Delivery it returns counts what changed.
-func (s *Service) recheckReport(ctx context.Context, r bestpractice.Report) ([]bestpractice.Finding, *bestpractice.Delivery) {
-	rf := s.report
-	inv := rf.Collect(ctx)
-	cur := bestpractice.Evaluate(inv, rf.rules())
-	var current []bestpractice.Finding
-	for _, f := range cur.Findings {
-		if f.Team != "" && !contains(r.Excluded, f.Team) {
-			current = append(current, f)
-		}
-	}
-	send, resolved, held, unverified := bestpractice.Intersect(r.Sendable(), current, toSet(inv.Scanned()))
-	d := &bestpractice.Delivery{Resolved: resolved, Held: held, Unverified: unverified}
-
-	if len(inv.Failed) > 0 {
-		d.RecheckFailed = inv.Failed
-		for c, err := range inv.Failed {
-			metrics.ReportCollectFailures.WithLabelValues(c).Inc()
-			s.log.Warn("best-practice report: re-check failed; sending as previewed", "report", r.ID, "cluster", c, "err", err)
-		}
-	}
-	return send, d
 }
 
 // sendMailings sends each mailing, Pace apart, recording outcomes in d.
@@ -712,12 +686,11 @@ func (s *Service) reportResend(identity, id string) string {
 	if len(d.SendFailed) > 0 && !d.Interrupted {
 		what = strings.Join(d.SendFailed, ", ")
 	}
-	return fmt.Sprintf("🔁 Re-checking the clusters, then sending again %s; the result posts in the report thread.", what)
+	return fmt.Sprintf("🔁 Sending again %s; the result posts in the report thread.", what)
 }
 
 // resendReport sends the emails of a sent report that did not go out: those
-// that failed, and those an interrupted run never reached. Like an approval,
-// it re-checks first, so it sends only approved findings that still hold.
+// that failed, and those an interrupted run never reached.
 func (s *Service) resendReport(ctx context.Context, id, by string) error {
 	rf := s.report
 	r, err := rf.Store.Update(id, rf.now(), func(r *bestpractice.Report) error {
@@ -732,10 +705,9 @@ func (s *Service) resendReport(ctx context.Context, id, by string) error {
 	}
 	old := *r.Delivery
 
-	send, _ := s.recheckReport(ctx, r)
 	var todo []bestpractice.Mailing
 	now := map[string]bool{}
-	for _, m := range rf.Routing.Mailings(send, rf.ignoredToMail(r), r.Admins) {
+	for _, m := range rf.Routing.Mailings(r.Sendable(), rf.ignoredToMail(r), r.Admins) {
 		now[m.Name] = true
 		if !contains(old.Sent, m.Name) {
 			todo = append(todo, m)
@@ -744,8 +716,7 @@ func (s *Service) resendReport(ctx context.Context, id, by string) error {
 	run := &bestpractice.Delivery{}
 	s.sendMailings(ctx, r, todo, run)
 
-	// Fold this run into the delivery: what went out now is sent; what failed
-	// before and has nothing left to send (fixed since) is no longer pending.
+	// Fold this run into the delivery: what went out now is sent.
 	d := old
 	d.Sent = union(old.Sent, run.Sent)
 	var failed []string
@@ -771,7 +742,7 @@ func (s *Service) resendReport(ctx context.Context, id, by string) error {
 	if r.RootID != "" {
 		head := fmt.Sprintf("🔁 Resend by %s: %d of the %d emails tried went out.\n\n", by, len(run.Sent), len(todo))
 		if len(todo) == 0 {
-			head = fmt.Sprintf("🔁 Resend by %s: nothing left to send; the findings of the emails that failed are fixed.\n\n", by)
+			head = fmt.Sprintf("🔁 Resend by %s: nothing left to send.\n\n", by)
 		}
 		_ = s.post(ctx, rf.AdminChannel, r.RootID, head+bestpractice.DeliverySummary(r, rf.Location))
 	}
@@ -852,12 +823,4 @@ func contains(xs []string, s string) bool {
 		}
 	}
 	return false
-}
-
-func toSet(xs []string) map[string]bool {
-	m := make(map[string]bool, len(xs))
-	for _, x := range xs {
-		m[x] = true
-	}
-	return m
 }

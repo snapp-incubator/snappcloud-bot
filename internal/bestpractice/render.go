@@ -196,19 +196,8 @@ func FormatDeliverySummary(decidedBy string, decidedAt time.Time, d *Delivery, l
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "📬 Approved by %s at %s. Sent **%d** email%s", decidedBy, FormatTime(decidedAt, loc),
+	fmt.Fprintf(&b, "📬 Approved by %s at %s. Sent **%d** email%s.\n", decidedBy, FormatTime(decidedAt, loc),
 		len(d.Sent), plural(len(d.Sent)))
-	fmt.Fprintf(&b, " · %d resolved since the preview · %d new (held for the next report)", d.Resolved, d.Held)
-	if d.Unverified > 0 {
-		fmt.Fprintf(&b, " · %d sent as previewed (their cluster could not be re-checked)", d.Unverified)
-	}
-	b.WriteString(".\n")
-	if len(d.RecheckFailed) > 0 {
-		b.WriteString("\n**Re-check failed**, so these clusters' findings went out as previewed:\n")
-		for _, c := range sortedKeys(d.RecheckFailed) {
-			fmt.Fprintf(&b, "- %s: %s\n", c, firstLine(d.RecheckFailed[c], 200))
-		}
-	}
 	if d.Interrupted {
 		b.WriteString("\n**Sending was interrupted** (timeout or shutdown); the emails not listed as sent did not go out.\n")
 	}

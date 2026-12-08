@@ -14,7 +14,7 @@ var emailTemplate = template.Must(template.New("unused-pvc-email").Parse(`<!doct
 <html><body style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2328;max-width:720px">
 <p>{{.Greeting}}</p>
 <p>{{.Intro}}</p>
-<p><strong>{{.DeletionNotice}}</strong></p>
+<p>{{.ActionNotice}}</p>
 {{if .Rows}}
 <table style="border-collapse:collapse;font-size:14px">
 <thead><tr>{{range .Columns}}<th scope="col" style="text-align:left;padding:6px 12px;border-bottom:1px solid #d1d9e0">{{.}}</th>{{end}}</tr></thead>
@@ -23,7 +23,7 @@ var emailTemplate = template.Must(template.New("unused-pvc-email").Parse(`<!doct
 {{end}}</tbody>
 </table>
 {{end}}{{if .ReviewRequest}}<p>{{.ReviewRequest}}</p>{{end}}
-<p>SnappCloud</p>
+<p>Thanks,<br>SnappCloud</p>
 </body></html>
 `))
 
@@ -44,19 +44,19 @@ func NoticeMessage(teams, to, cc []string, claims []Claim) mail.Message {
 		description = "unused persistent volume claim (PVC)"
 	}
 	data := struct {
-		Greeting       string
-		Intro          string
-		DeletionNotice string
-		ReviewRequest  string
-		Columns        [6]string
-		Rows           [][6]string
+		Greeting      string
+		Intro         string
+		ActionNotice  string
+		ReviewRequest string
+		Columns       [6]string
+		Rows          [][6]string
 	}{
-		Greeting:       greeting,
-		Intro:          fmt.Sprintf("The latest storage scan found %d %s.", len(claims), description),
-		DeletionNotice: "The PVCs listed below will be automatically deleted in two weeks.",
-		ReviewRequest:  "If you still need a PVC, contact the Cloud Service Desk before then and include the cluster, namespace, and PVC name.",
-		Columns:        [6]string{"Cluster", "Team", "Namespace", "PVC", "Reason", "Workload"},
-		Rows:           make([][6]string, 0, len(claims)),
+		Greeting:      greeting,
+		Intro:         fmt.Sprintf("We noticed %d %s during our latest storage review and wanted to give you a heads-up in case any of them are still needed.", len(claims), description),
+		ActionNotice:  "If you need the data, please take it or attach the PVC to a pod. If a PVC stays in this same state after 2 weeks, we'll remove it.",
+		ReviewRequest: "If you have any questions or need a hand, please reach out to the Cloud Service Desk and include the cluster, namespace, and PVC name.",
+		Columns:       [6]string{"Cluster", "Team", "Namespace", "PVC", "Reason", "Workload"},
+		Rows:          make([][6]string, 0, len(claims)),
 	}
 	subject := fmt.Sprintf("Unused PVC report for %s", who)
 
@@ -66,7 +66,7 @@ func NoticeMessage(teams, to, cc []string, claims []Claim) mail.Message {
 	}
 
 	var text strings.Builder
-	fmt.Fprintf(&text, "%s\n\n%s\n\n%s\n\n", data.Greeting, data.Intro, data.DeletionNotice)
+	fmt.Fprintf(&text, "%s\n\n%s\n\n%s\n\n", data.Greeting, data.Intro, data.ActionNotice)
 	if len(data.Rows) > 0 {
 		text.WriteString(strings.Join(data.Columns[:], " | ") + "\n")
 	}
@@ -79,7 +79,7 @@ func NoticeMessage(teams, to, cc []string, claims []Claim) mail.Message {
 	if data.ReviewRequest != "" {
 		fmt.Fprintf(&text, "%s\n\n", data.ReviewRequest)
 	}
-	text.WriteString("SnappCloud\n")
+	text.WriteString("Thanks,\nSnappCloud\n")
 
 	var markup strings.Builder
 	if err := emailTemplate.Execute(&markup, data); err != nil {

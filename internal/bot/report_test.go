@@ -330,30 +330,39 @@ func TestReportSlotSkippedTellsTheAdminChannel(t *testing.T) {
 	}
 }
 
-func TestReportApproveSendsWhatStillHolds(t *testing.T) {
+func TestReportApproveSendsPreviewedFindingsWithoutRecheck(t *testing.T) {
 	f := newReportFixture(t)
+	collects := 0
+	origCollect := f.svc.report.Collect
+	f.svc.report.Collect = func(ctx context.Context) bestpractice.Inventory {
+		collects++
+		return origCollect(ctx)
+	}
 	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	id := f.latest(t).ID
 
-	// pay-prod is fixed before approval.
+	// Cluster state changes before approval should not trigger a re-check.
 	f.inv.Clusters[0].Audit.PDBs[0].MinAvailable = nil
 	f.inv.Clusters[0].Audit.PDBs[0].MaxUnavailable = &bestpractice.IntOrPercent{Value: 1}
 	f.inv.Clusters[0].Audit.PDBs[0].DesiredHealthy = 0
 
-	if got := f.say(t, "admin@snapp.cab", adminChannel, "report approve "+id); !strings.Contains(got, "sending 2 emails for 2 teams") {
+	if got := f.say(t, "admin@snapp.cab", adminChannel, "report approve "+id); !strings.Contains(got, "Sending 2 emails for 2 teams") {
 		t.Fatalf("approve reply = %q", got)
+	}
+	if collects != 1 {
+		t.Fatalf("Collect called %d times, want 1 (no re-check on approve)", collects)
 	}
 	r := f.latest(t)
 	if r.Status != bestpractice.StatusSent || r.DecidedBy != "admin@snapp.cab" || r.Delivery == nil {
 		t.Fatalf("report = %+v", r)
 	}
 	d := r.Delivery
-	if d.Resolved != 1 || !slices.Equal(d.Sent, []string{"pay", bestpractice.OthersName}) ||
+	if !slices.Equal(d.Sent, []string{"pay", bestpractice.OthersName}) ||
 		!slices.Equal(d.Rejected, []string{"nobody@snapp.cab"}) {
 		t.Errorf("delivery = %+v", d)
 	}
 	pay := f.mail.to("alice@snapp.cab")
-	if len(pay) != 1 || !strings.Contains(pay[0].Subject, "1 finding for pay (1 high)") {
+	if len(pay) != 1 || !strings.Contains(pay[0].Subject, "2 findings for pay (2 high)") {
 		t.Fatalf("pay emails = %+v", pay)
 	}
 	threaded := false
@@ -415,7 +424,7 @@ func TestReportResendSendsWhatFailed(t *testing.T) {
 	if got := f.say(t, "tenant@snapp.cab", adminChannel, "report resend "+id); !strings.Contains(got, "for cluster-admins") {
 		t.Errorf("resend by a tenant = %q", got)
 	}
-	if got := f.say(t, "admin@snapp.cab", adminChannel, "report resend "+id); !strings.Contains(got, "sending again pay") {
+	if got := f.say(t, "admin@snapp.cab", adminChannel, "report resend "+id); !strings.Contains(got, "Sending again pay") {
 		t.Errorf("resend reply = %q", got)
 	}
 	r := f.latest(t)
@@ -567,23 +576,19 @@ func TestReportRejectAndExclude(t *testing.T) {
 	}
 }
 
-// A cluster the approval cannot scan again is named in the summary, and the
-// summary posts even when the job's time ran out.
-func TestReportSummaryNamesRecheckFailuresAndSurvivesTimeout(t *testing.T) {
+// The summary posts even when the delivery job's time ran out.
+func TestReportSummarySurvivesTimeout(t *testing.T) {
 	f := newReportFixture(t)
 	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	id := f.latest(t).ID
 
-	f.svc.report.Collect = func(context.Context) bestpractice.Inventory {
-		return bestpractice.Inventory{Failed: map[string]string{"teh-1": "disruption_audit: context deadline exceeded"}}
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := f.svc.deliverReport(ctx, id, "admin@snapp.cab"); err != nil {
 		t.Fatal(err)
 	}
 	r := f.latest(t)
-	if !r.Delivery.Interrupted || r.Delivery.RecheckFailed["teh-1"] == "" {
+	if !r.Delivery.Interrupted {
 		t.Errorf("delivery = %+v", r.Delivery)
 	}
 	var summary string
@@ -592,7 +597,7 @@ func TestReportSummaryNamesRecheckFailuresAndSurvivesTimeout(t *testing.T) {
 			summary = p.msg
 		}
 	}
-	for _, want := range []string{"Re-check failed", "teh-1: disruption_audit: context deadline exceeded", "interrupted"} {
+	for _, want := range []string{"Approved by admin@snapp.cab", "interrupted"} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("summary missing %q:\n%s", want, summary)
 		}
