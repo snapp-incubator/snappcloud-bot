@@ -280,7 +280,10 @@ func (s *Sender) build(to, cc []*netmail.Address, m Message) ([]byte, error) {
 		alt := multipart.NewWriter(&b)
 		h("Content-Type", `multipart/alternative; boundary="`+alt.Boundary()+`"`)
 		b.WriteString("\r\n")
-		return b.Bytes(), writeAlternative(alt, m)
+		if err := writeAlternative(alt, m); err != nil {
+			return nil, err
+		}
+		return b.Bytes(), nil
 	}
 
 	mixed := multipart.NewWriter(&b)

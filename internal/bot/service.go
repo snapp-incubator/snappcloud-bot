@@ -67,7 +67,9 @@ type Service struct {
 	trigger func(schedule.Entry) error
 	// report is the scheduled best-practice report; nil when disabled.
 	report *reportFeature
-	log    *slog.Logger
+	// pvc is the scheduled unused PVC report; nil when disabled.
+	pvc *pvcReportFeature
+	log *slog.Logger
 }
 
 // Options carries the optional settings for New.
@@ -95,6 +97,8 @@ type Options struct {
 	AlertAggregator *alerts.Aggregator
 	// Reports enables the scheduled best-practice report. Nil disables it.
 	Reports *ReportOptions
+	// PVCReports enables the previewed unused PVC report. Nil disables it.
+	PVCReports *PVCReportOptions
 }
 
 // New builds the orchestration service.
@@ -122,6 +126,7 @@ func New(mm mmClient, brain answerer, resolver authzclient.Resolver, o Options, 
 		alertAgg:       o.AlertAggregator,
 		maxQueryRunes:  maxQ,
 		report:         newReportFeature(o.Reports),
+		pvc:            newPVCReportFeature(o.PVCReports),
 		log:            log,
 	}
 }
@@ -241,8 +246,7 @@ func (s *Service) OnPost(ctx context.Context, p mattermost.Post) error {
 
 	// Refresh command: flush the caller's cached scope and report live access.
 	// Lets a user pick up an authorization change without waiting out the cache.
-	// Commands are answered before the agent: they manage the bot rather than
-	// ask it anything, and none of them needs cluster access.
+	// Commands are answered before the agent, with their own access checks.
 	if handled, cmdOutcome := s.runCommand(ctx, p, identity, query, lg); handled {
 		outcome = cmdOutcome
 		return nil
@@ -441,8 +445,7 @@ func refreshSummary(scope authzclient.Scope) string {
 	return sb.String()
 }
 
-// runCommand answers the bot's own commands, which need no cluster
-// authorization. handled is false for an ordinary question.
+// runCommand answers the bot's own commands. handled is false for an ordinary question.
 func (s *Service) runCommand(ctx context.Context, p mattermost.Post, identity, query string, lg *slog.Logger) (handled bool, outcome string) {
 	if isRefreshCommand(query) {
 		if inv, ok := s.resolver.(authzclient.Invalidator); ok {
@@ -460,8 +463,9 @@ func (s *Service) runCommand(ctx context.Context, p mattermost.Post, identity, q
 
 	// help is answered without authorization: a user with no access still needs
 	// to know how to ask, and it costs nothing to produce.
-	if helpVerbs[normalizeCommand(query)] {
-		s.replyTo(ctx, p, helpText(s.sched != nil, s.alertChannels != nil, s.report != nil))
+	command := normalizeCommand(query)
+	if helpVerbs[command] {
+		s.replyTo(ctx, p, helpText(s.sched != nil, s.alertChannels != nil, s.report != nil, s.pvc != nil))
 		return true, "help"
 	}
 

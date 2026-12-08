@@ -154,21 +154,26 @@ func excludedMark(r Report, team string) string {
 // toCell names who an email goes to, and why it may reach fewer people than
 // expected.
 func toCell(m Mailing) string {
+	return FormatRecipientsCell(m.Name, m.To, m.Cc, m.NoAdmins)
+}
+
+// FormatRecipientsCell describes who receives a routed mailing and notes any teams lacking admins.
+func FormatRecipientsCell(name string, to, cc, noAdmins []string) string {
 	var notes []string
-	if len(m.NoAdmins) > 0 {
-		notes = append(notes, "no admins in the Team CR of "+strings.Join(m.NoAdmins, ", "))
+	if len(noAdmins) > 0 {
+		notes = append(notes, "no admins in the Team CR of "+strings.Join(noAdmins, ", "))
 	}
 	switch {
-	case !m.Recipients():
+	case len(to)+len(cc) == 0:
 		return "**nobody**: not sent"
-	case len(m.To) == 0 && m.Name == OthersName:
+	case len(to) == 0 && name == OthersName:
 		return "**cc only** (no recipients configured for teams in no group)"
-	case len(m.To) == 0:
+	case len(to) == 0:
 		return "**cc only** (" + strings.Join(notes, "; ") + ")"
 	case len(notes) > 0:
-		return strings.Join(m.To, ", ") + " (" + strings.Join(notes, "; ") + ")"
+		return strings.Join(to, ", ") + " (" + strings.Join(notes, "; ") + ")"
 	}
-	return strings.Join(m.To, ", ")
+	return strings.Join(to, ", ")
 }
 
 // GroupByTeam splits findings by team, in team order.
@@ -182,12 +187,16 @@ func GroupByTeam(fs []Finding) map[string][]Finding {
 
 // DeliverySummary is posted in the report thread once sending is done.
 func DeliverySummary(r Report, loc *time.Location) string {
-	d := r.Delivery
+	return FormatDeliverySummary(r.DecidedBy, r.DecidedAt, r.Delivery, loc)
+}
+
+// FormatDeliverySummary renders the thread summary posted after report emails are sent.
+func FormatDeliverySummary(decidedBy string, decidedAt time.Time, d *Delivery, loc *time.Location) string {
 	if d == nil {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "📬 Approved by %s at %s. Sent **%d** email%s", r.DecidedBy, FormatTime(r.DecidedAt, loc),
+	fmt.Fprintf(&b, "📬 Approved by %s at %s. Sent **%d** email%s", decidedBy, FormatTime(decidedAt, loc),
 		len(d.Sent), plural(len(d.Sent)))
 	fmt.Fprintf(&b, " · %d resolved since the preview · %d new (held for the next report)", d.Resolved, d.Held)
 	if d.Unverified > 0 {
@@ -217,20 +226,26 @@ func DeliverySummary(r Report, loc *time.Location) string {
 
 // StatusLine summarises a report for `report status`.
 func StatusLine(r Report, loc *time.Location) string {
-	s := fmt.Sprintf("Report `%s` from %s: **%s**", r.ID, FormatTime(r.Created, loc), r.Status)
-	switch r.Status {
+	summary := fmt.Sprintf("%d findings for %d teams.", len(r.Sendable()), len(r.Teams()))
+	return FormatStatusLine("Report", r.ID, r.Created, r.Status, r.Expires, r.DecidedBy, r.DecidedAt, r.SupersededBy, summary, loc)
+}
+
+// FormatStatusLine formats one report's status line for `report status`.
+func FormatStatusLine(label, id string, created time.Time, status Status, expires time.Time, decidedBy string, decidedAt time.Time, supersededBy, summary string, loc *time.Location) string {
+	s := fmt.Sprintf("%s `%s` from %s: **%s**", label, id, FormatTime(created, loc), status)
+	switch status {
 	case StatusPending:
-		s += fmt.Sprintf(", waiting for approval until %s", FormatTime(r.Expires, loc))
+		s += fmt.Sprintf(", waiting for approval until %s", FormatTime(expires, loc))
 	case StatusSent, StatusRejected, StatusSending:
-		if r.DecidedBy != "" {
-			s += fmt.Sprintf(" by %s at %s", r.DecidedBy, FormatTime(r.DecidedAt, loc))
+		if decidedBy != "" {
+			s += fmt.Sprintf(" by %s at %s", decidedBy, FormatTime(decidedAt, loc))
 		}
 	case StatusExpired:
-		if r.SupersededBy != "" {
-			s += fmt.Sprintf(", superseded by `%s`", r.SupersededBy)
+		if supersededBy != "" {
+			s += fmt.Sprintf(", superseded by `%s`", supersededBy)
 		}
 	}
-	return s + fmt.Sprintf(". %d findings for %d teams.", len(r.Sendable()), len(r.Teams()))
+	return s + ". " + summary
 }
 
 func clustersOf(fs []Finding) []string {
@@ -240,6 +255,9 @@ func clustersOf(fs []Finding) []string {
 	}
 	return sortedKeys(seen)
 }
+
+// SortedKeys returns m's keys in sorted order.
+func SortedKeys[V any](m map[string]V) []string { return sortedKeys(m) }
 
 func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
@@ -254,6 +272,9 @@ func sortedKeys[V any](m map[string]V) []string {
 func cell(s string) string {
 	return strings.Join(strings.Fields(strings.ReplaceAll(s, "|", "\\|")), " ")
 }
+
+// FirstLine returns the first line of s truncated to max runes.
+func FirstLine(s string, max int) string { return firstLine(s, max) }
 
 func firstLine(s string, max int) string {
 	if i := strings.IndexByte(s, '\n'); i > 0 {

@@ -218,7 +218,7 @@ Three exemption classes:
   severity is investigated rather than dropped.
 - **Best-practice report.** On `bestPractice.schedule`, in `schedules.timezone`
   (e.g. `every saturday at 00:00`, or `biweekly on saturdays at 06:00` for every
-  two weeks, counted from the last timer slot; `report run` does not move it),
+  two weeks, counted from the last timer slot; `report run bestpractice` does not move it),
   the bot scans every cluster for single-instance
   RabbitMQ and Redis, PDBs that block node drains (`maxUnavailable: 0`,
   `minAvailable` ≥ the pod count, overlapping PDBs, drains held up by
@@ -229,7 +229,7 @@ Three exemption classes:
   grouped by the namespace's `snappcloud.io/team` label and the `Team` CR's
   admins, and posted as a **preview** in `bestPractice.adminChannel`. A slot
   missed by more than `bestPractice.catchUp` is skipped, and that channel is
-  told so someone can use `report run`. Nothing is
+  told so someone can use `report run bestpractice`. Nothing is
   sent until a cluster-admin says `report approve <id>` there: the bot then
   scans again, sends only what is still true (what was fixed meanwhile is
   dropped, what is new waits for the next report), and emails it through `mail`
@@ -250,13 +250,50 @@ Three exemption classes:
   is ignored, so a team whose only finding is ignored still gets an email. PDBs
   that block node drains (`pdb-max-unavailable-zero`, `pdb-min-available-all`,
   `pdb-overlap`, `pdb-blocked-unhealthy`) cannot be ignored: they must be fixed.
-  **This is the one feature that reads without a caller's scope**: the bot
-  audits every cluster on its own authority through openshift-mcp's
+  The bot audits every cluster on its own authority through openshift-mcp's
   `disruption_audit` and `list_teams` (keep both `clusterAdminOnly` in
   `toolRules`, so chat users cannot reach them). What it reads leaves only
   after a cloud admin approves the preview, which names every email and who
   receives it. Recipients are not checked against mcp-authz: a group's admins
   see every team in that group, and `others` and `cc` see whatever they get.
+- **Unused PVC report.** When `unusedPVCs.enabled` is set, the bot automatically
+  builds an unused PVC report on `unusedPVCs.schedule` and posts a preview to
+  `unusedPVCs.adminChannel` (falling back to `bestPractice.adminChannel`). It
+  accepts daily, weekly, or biweekly slots in `schedules.timezone` and defaults
+  to every other Saturday at 06:00. A slot missed by more than
+  `unusedPVCs.catchUp` is skipped and that channel is told. Nothing is emailed
+  until a cluster-admin runs `report approve <id>` there: the bot then re-scans
+  each cluster, drops claims resolved meanwhile, holds new ones for the next
+  report, and emails what remains through `mail` (SMTP). `report reject|exclude|preview|run|resend|status`
+  work the same way as for the best-practice report. The report finds PVCs with
+  no workload reference and PVCs referenced only by workloads scaled to zero. An
+  existing Pod using the PVC keeps it out of the report. `unusedPVCs.recipients`
+  routes it like `bestPractice.recipients`: each group of teams gets one email
+  across all configured clusters, to the union of its teams' admins; teams in no
+  group share one email to `others`; `cc` is on every email. Each email includes
+  the cluster, team, namespace, PVC name, reason, and workload. It gives teams two
+  weeks' notice of automatic deletion and directs them to the Cloud Service Desk
+  if they still need a claim. Automatic cleanup is handled separately.
+  Set `unusedPVCs.path` to a separate file on the bot's persistent volume.
+  Set `unusedPVCs.clusters` to agent cluster names to limit the scan, and use
+  the existing `mail` settings for SMTP. With report email configured, a
+  cluster admin can run `@bot report run pvc` to build a preview on demand in
+  the admin channel (requiring cluster-admin access to every selected cluster,
+  even while the schedule is off). Labeling uses the configured
+  `unusedPVCs.labelEndpoints`.
+  Deploy this bot version before serving `unused_pvc_audit` on openshift-mcp. The MCP service account also
+  needs cluster-wide `list` on `replicationcontrollers` and
+  `deploymentconfigs.apps.openshift.io`. The bot logs unreadable clusters
+  and skips claims whose team or recipients could not be verified.
+  To label claims for cleanup review, set `unusedPVCs.labelEndpoints` to the
+  OpenShift MCP `/storage/mcp` endpoint for each enabled cluster. Use HTTPS for
+  remote endpoints. Loopback HTTP is available for local testing. The bot reads
+  the shared token from `unusedPVCs.labelTokenEnv`, which defaults to
+  `UNUSED_PVC_LABEL_TOKEN`. OpenShift MCP scans each configured cluster and sets
+  `snappcloud.io/pvc-deletion-candidate=true` on unused claims. Later runs clear
+  that label from claims back in use. For labeling alone, leave `mail.host` empty
+  and disable the best-practice report. Recheck a claim's
+  usage before any separate cleanup.
 - **Memory.** Per Mattermost thread (and each DM), a transcript is kept and
   replayed for context; persisted to a file (`memory.memoryPath`, a PVC) so it
   survives restarts.
@@ -416,7 +453,7 @@ environment (never YAML):
 | `MATTERMOST_TOKEN` | bot account token |
 | `LLM_API_KEY`      | `x-api-key` for the Anthropic-style endpoint |
 | `MCP_AUTHZ_TOKEN`  | bearer to every mcp-authz |
-| `MAIL_PASSWORD`    | SMTP password for `mail.username` (best-practice report) |
+| `MAIL_PASSWORD`    | SMTP password for `mail.username` (report emails) |
 | `<per-server>`     | Authorization header for an authed MCP server (e.g. `CILIUM_TEH1_AUTH`) |
 
 Key config sections: `agent.llm` (endpoint/model), `agent.clusters[].servers[]`

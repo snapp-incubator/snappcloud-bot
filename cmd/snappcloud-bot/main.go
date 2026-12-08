@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -36,6 +37,7 @@ import (
 	"github.com/snapp-incubator/snappcloud-bot/internal/mcp"
 	"github.com/snapp-incubator/snappcloud-bot/internal/metrics"
 	"github.com/snapp-incubator/snappcloud-bot/internal/schedule"
+	"github.com/snapp-incubator/snappcloud-bot/internal/unusedpvc"
 	"github.com/snapp-incubator/snappcloud-bot/internal/version"
 )
 
@@ -212,6 +214,14 @@ func run(configPath, addr string, log *slog.Logger) error {
 
 	var reportStore *bestpractice.Store
 	var reportOpts *bot.ReportOptions
+	var mailer *mail.Sender
+	pvcPreviewEnabled := len(cfg.UnusedPVCs.Clusters) > 0 && cfg.Mail.Host != ""
+	if cfg.BestPractice.Enabled || cfg.UnusedPVCs.Enabled || pvcPreviewEnabled {
+		mailer, err = newMailer(cfg.Mail)
+		if err != nil {
+			return err
+		}
+	}
 	if cfg.BestPractice.Enabled {
 		bp := cfg.BestPractice
 		expireAfter, err := optDuration(bp.ExpireAfter)
@@ -240,10 +250,6 @@ func run(configPath, addr string, log *slog.Logger) error {
 		if err := routing.Validate(); err != nil {
 			return fmt.Errorf("bestPractice.recipients: %w", err)
 		}
-		mailer, err := newMailer(cfg.Mail)
-		if err != nil {
-			return err
-		}
 		sendInterval, err := optDuration(bp.SendInterval)
 		if err != nil {
 			return fmt.Errorf("parse bestPractice.sendInterval: %w", err)
@@ -268,6 +274,14 @@ func run(configPath, addr string, log *slog.Logger) error {
 			Pace:         sendInterval,
 		}
 	}
+	pvcCfg, err := newPVCReports(cfg.UnusedPVCs, cfg.BestPractice.AdminChannel, mm, theBrain, mailer, loc, log)
+	if err != nil {
+		return err
+	}
+	var pvcOpts *bot.PVCReportOptions
+	if pvcCfg != nil {
+		pvcOpts = pvcCfg.opts
+	}
 
 	svc := bot.New(mm, theBrain, resolver, bot.Options{
 		ConversationTTL: convTTL,
@@ -283,6 +297,7 @@ func run(configPath, addr string, log *slog.Logger) error {
 		AlertChannels:   alertChannels,
 		AlertAggregator: alertAgg,
 		Reports:         reportOpts,
+		PVCReports:      pvcOpts,
 	}, log)
 	if o := cfg.Pardis; o != nil {
 		transport, err := o.Transport()
@@ -339,7 +354,7 @@ func run(configPath, addr string, log *slog.Logger) error {
 
 	if reportStore != nil {
 		bp := cfg.BestPractice
-		slots, err := bestpractice.ParseSlots(bp.Schedule, loc)
+		slots, err := schedule.ParseSlots(bp.Schedule, loc)
 		if err != nil {
 			return fmt.Errorf("bestPractice.schedule: %w", err)
 		}
@@ -351,7 +366,8 @@ func run(configPath, addr string, log *slog.Logger) error {
 		if err != nil {
 			return fmt.Errorf("parse bestPractice.timeout: %w", err)
 		}
-		runner := bestpractice.NewRunner(reportStore, slots, svc.BuildReport, bestpractice.RunnerOptions{
+		runner := schedule.NewSlotRunner(reportStore, slots, svc.BuildReport, schedule.SlotRunnerOptions{
+			Name:    "best-practice report",
 			CatchUp: catchUp,
 			Timeout: timeout,
 			OnSkip:  svc.ReportSlotSkipped,
@@ -362,6 +378,16 @@ func run(configPath, addr string, log *slog.Logger) error {
 		log.Info("best-practice report enabled", "schedule", bp.Schedule, "scheduled", scheduled,
 			"next", next, "adminChannel", bp.AdminChannel, "mail", cfg.Mail.Host,
 			"groups", len(bp.Recipients.Groups), "others", len(bp.Recipients.Others), "cc", len(bp.Recipients.Cc))
+	}
+	if pvcCfg != nil {
+		runner := pvcCfg.newRunner(svc)
+		svc.SetPVCRunner(runner)
+		go runner.Start(ctx)
+		if next, ok := runner.Next(); ok {
+			log.Info("unused PVC report enabled", "schedule", cfg.UnusedPVCs.Schedule, "next", next,
+				"adminChannel", pvcCfg.adminChannel, "groups", len(pvcCfg.routing.Groups),
+				"others", len(pvcCfg.routing.Others), "cc", len(pvcCfg.routing.Cc))
+		}
 	}
 
 	go serveHealth(ctx, addr, log)
@@ -629,9 +655,7 @@ func optDuration(s string) (time.Duration, error) {
 	return time.ParseDuration(s)
 }
 
-// newMailer builds the SMTP sender for the best-practice report. A username
-// with no password in the environment is a misconfiguration, caught at start
-// rather than at the first approval.
+// newMailer builds the shared SMTP sender and checks credentials at startup.
 func newMailer(c config.Mail) (*mail.Sender, error) {
 	timeout, err := optDuration(c.Timeout)
 	if err != nil {
@@ -643,4 +667,169 @@ func newMailer(c config.Mail) (*mail.Sender, error) {
 	}
 	return mail.New(mail.Config{Host: c.Host, Port: c.Port, Username: c.Username, Password: password,
 		From: c.From, ReplyTo: c.ReplyTo, Timeout: timeout})
+}
+
+type pvcReports struct {
+	store        *unusedpvc.Store
+	slots        *schedule.Slots
+	catchUp      time.Duration
+	timeout      time.Duration
+	adminChannel string
+	routing      bestpractice.Routing
+	opts         *bot.PVCReportOptions
+	syncLabels   func(context.Context) map[string]string
+	log          *slog.Logger
+}
+
+func (p *pvcReports) newRunner(svc *bot.Service) *schedule.SlotRunner {
+	if p.opts != nil {
+		return schedule.NewSlotRunner(p.store, p.slots, svc.BuildPVCReport, schedule.SlotRunnerOptions{
+			Name:    "unused PVC report",
+			CatchUp: p.catchUp,
+			Timeout: p.timeout,
+			OnSkip:  svc.PVCReportSlotSkipped,
+		}, p.log)
+	}
+	return schedule.NewSlotRunner(p.store, p.slots, func(ctx context.Context) error {
+		if errs := p.syncLabels(ctx); len(errs) > 0 {
+			parts := make([]string, 0, len(errs))
+			for _, c := range bestpractice.SortedKeys(errs) {
+				parts = append(parts, fmt.Sprintf("%s: %s", c, errs[c]))
+			}
+			return errors.New(strings.Join(parts, "; "))
+		}
+		return nil
+	}, schedule.SlotRunnerOptions{
+		Name:    "unused PVC report",
+		CatchUp: p.catchUp,
+		Timeout: p.timeout,
+	}, p.log)
+}
+
+func newPVCReports(c config.UnusedPVCs, defaultAdminChannel string, mm *mattermost.Client, b *brain.Brain, mailer *mail.Sender, loc *time.Location, log *slog.Logger) (*pvcReports, error) {
+	if !c.Enabled && mailer == nil {
+		return nil, nil
+	}
+	var (
+		slots *schedule.Slots
+		err   error
+	)
+	if c.Enabled {
+		slots, err = schedule.ParseSlots(c.Schedule, loc)
+		if err != nil {
+			return nil, fmt.Errorf("unusedPVCs.schedule: %w", err)
+		}
+	}
+	catchUp, err := optDuration(c.CatchUp)
+	if err != nil {
+		return nil, fmt.Errorf("parse unusedPVCs.catchUp: %w", err)
+	}
+	expireAfter, err := optDuration(c.ExpireAfter)
+	if err != nil {
+		return nil, fmt.Errorf("parse unusedPVCs.expireAfter: %w", err)
+	}
+	timeout := time.Hour
+	if c.Timeout != "" {
+		timeout, err = time.ParseDuration(c.Timeout)
+		if err != nil || timeout <= 0 {
+			return nil, fmt.Errorf("unusedPVCs.timeout must be a positive duration")
+		}
+	}
+	pace := 15 * time.Second
+	if c.SendInterval != "" {
+		pace, err = time.ParseDuration(c.SendInterval)
+		if err != nil || pace < 0 {
+			return nil, fmt.Errorf("unusedPVCs.sendInterval must be a nonnegative duration")
+		}
+	}
+	store, err := unusedpvc.NewStore(c.Path, expireAfter)
+	if err != nil {
+		return nil, fmt.Errorf("unusedPVCs.path: %w", err)
+	}
+	clusters, err := pvcReportClusters(c.Clusters, b.ClusterNames())
+	if err != nil {
+		return nil, err
+	}
+	routing := bestpractice.Routing{
+		Groups: c.Recipients.Groups,
+		Others: c.Recipients.Others,
+		Cc:     mergeRecipients(c.Recipients.Cc, c.Cc),
+	}
+	if err := routing.Validate(); err != nil {
+		return nil, fmt.Errorf("unusedPVCs.recipients: %w", err)
+	}
+	var labels *unusedpvc.Labeler
+	if len(c.LabelEndpoints) > 0 {
+		for cluster := range c.LabelEndpoints {
+			if !slices.Contains(clusters, cluster) {
+				return nil, fmt.Errorf("unusedPVCs.labelEndpoints: %q is outside the report's clusters", cluster)
+			}
+		}
+		labels, err = unusedpvc.NewLabeler(c.LabelEndpoints, os.Getenv(c.LabelTokenEnv))
+		if err != nil {
+			return nil, fmt.Errorf("configure unused PVC labeling (%s): %w", c.LabelTokenEnv, err)
+		}
+	}
+	syncLabels := func(ctx context.Context) map[string]string {
+		return unusedpvc.SyncLabels(ctx, labels, clusters, log)
+	}
+
+	adminChannel := strings.TrimSpace(c.AdminChannel)
+	if adminChannel == "" {
+		adminChannel = strings.TrimSpace(defaultAdminChannel)
+	}
+	var opts *bot.PVCReportOptions
+	if mailer != nil {
+		if adminChannel == "" {
+			return nil, fmt.Errorf("unusedPVCs.adminChannel (or bestPractice.adminChannel) is required when mail is configured")
+		}
+		opts = &bot.PVCReportOptions{
+			Store:        store,
+			Collect:      func(ctx context.Context) unusedpvc.Inventory { return unusedpvc.Collect(ctx, b, clusters) },
+			SyncLabels:   syncLabels,
+			Clusters:     clusters,
+			AdminChannel: adminChannel,
+			Messenger:    mm,
+			Mailer:       mailer,
+			Routing:      routing,
+			Location:     loc,
+			Pace:         pace,
+		}
+	}
+	return &pvcReports{
+		store:        store,
+		slots:        slots,
+		catchUp:      catchUp,
+		timeout:      timeout,
+		adminChannel: adminChannel,
+		routing:      routing,
+		opts:         opts,
+		syncLabels:   syncLabels,
+		log:          log,
+	}, nil
+}
+
+func pvcReportClusters(configured, known []string) ([]string, error) {
+	clusters := slices.Clone(configured)
+	if len(clusters) == 0 {
+		clusters = known
+	}
+	for _, name := range clusters {
+		if !slices.Contains(known, name) {
+			return nil, fmt.Errorf("unusedPVCs.clusters: unknown cluster %q", name)
+		}
+	}
+	slices.Sort(clusters)
+	clusters = slices.Compact(clusters)
+	return clusters, nil
+}
+
+func mergeRecipients(primary, legacy []string) []string {
+	out := slices.Clone(primary)
+	for _, addr := range legacy {
+		if !slices.Contains(out, addr) {
+			out = append(out, addr)
+		}
+	}
+	return out
 }

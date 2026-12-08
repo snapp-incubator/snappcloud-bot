@@ -162,9 +162,19 @@ func (inv Inventory) Scanned() []string {
 // TeamAdmins merges every cluster's Team CRs into team -> admins. A team exists
 // once per cluster, and its admin lists can differ between them.
 func (inv Inventory) TeamAdmins() map[string][]string {
+	clusterTeams := make([][]Team, len(inv.Clusters))
+	for i, c := range inv.Clusters {
+		clusterTeams[i] = c.Teams
+	}
+	return MergeTeamAdmins(clusterTeams...)
+}
+
+// MergeTeamAdmins combines Team CR lists across clusters into a sorted,
+// deduplicated map from team name to normalized admin email addresses.
+func MergeTeamAdmins(clusters ...[]Team) map[string][]string {
 	seen := map[string]map[string]bool{}
-	for _, c := range inv.Clusters {
-		for _, t := range c.Teams {
+	for _, teams := range clusters {
+		for _, t := range teams {
 			if seen[t.Team] == nil {
 				seen[t.Team] = map[string]bool{}
 			}

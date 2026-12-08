@@ -8,10 +8,12 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
-	"github.com/snapp-incubator/snappcloud-bot/internal/botoauth"
 	"gopkg.in/yaml.v3"
+
+	"github.com/snapp-incubator/snappcloud-bot/internal/botoauth"
 )
 
 // Config is the root configuration document.
@@ -28,7 +30,9 @@ type Config struct {
 	Alerts     Alerts             `yaml:"alerts"`
 	// BestPractice is the scheduled best-practice report to team admins.
 	BestPractice BestPractice `yaml:"bestPractice"`
-	// Mail is the SMTP server the best-practice report is emailed through.
+	// UnusedPVCs is the scheduled storage report to team admins.
+	UnusedPVCs UnusedPVCs `yaml:"unusedPVCs"`
+	// Mail is the SMTP server used for reports.
 	Mail Mail `yaml:"mail"`
 }
 
@@ -61,7 +65,7 @@ type BestPractice struct {
 	// Schedule is a fixed daily, weekly or biweekly time in
 	// schedules.timezone, e.g. "every saturday at 00:00" or "biweekly on
 	// saturdays at 06:00" (every two weeks, counted from the last timer slot;
-	// `report run` does not move it). Empty = no timer, only `report run`.
+	// `report run bestpractice` does not move it). Empty = no timer, only `report run bestpractice`.
 	Schedule string `yaml:"schedule"`
 	// CatchUp is how late a slot missed during downtime may still fire
 	// (default 12h). Later than that it is skipped, and AdminChannel is told.
@@ -90,6 +94,29 @@ type BestPractice struct {
 	Docs map[string]string `yaml:"docs"`
 	// Recipients decides who each report email goes to.
 	Recipients ReportRecipients `yaml:"recipients"`
+}
+
+// UnusedPVCs configures the scheduled PVC report.
+type UnusedPVCs struct {
+	Enabled  bool   `yaml:"enabled"`
+	Path     string `yaml:"path"`     // reports and timer state on persistent storage
+	Schedule string `yaml:"schedule"` // daily, weekly or biweekly in schedules.timezone
+	// CatchUp is how late a slot missed during downtime may still fire (default 12h).
+	CatchUp string `yaml:"catchUp"`
+	// ExpireAfter is how long a report waits for approval (default 48h).
+	ExpireAfter string `yaml:"expireAfter"`
+	// AdminChannel is the channel ID where previews are posted and approved.
+	// Defaults to bestPractice.adminChannel when omitted.
+	AdminChannel string   `yaml:"adminChannel"`
+	Clusters     []string `yaml:"clusters"` // defaults to all agent clusters
+	Timeout      string   `yaml:"timeout"`
+	SendInterval string   `yaml:"sendInterval"`
+	Cc           []string `yaml:"cc"` // legacy alias merged into recipients.cc
+	// Recipients routes each PVC report email by team group, matching bestPractice.recipients.
+	Recipients ReportRecipients `yaml:"recipients"`
+	// LabelEndpoints enables the candidate label on the configured clusters.
+	LabelEndpoints map[string]string `yaml:"labelEndpoints"`
+	LabelTokenEnv  string            `yaml:"labelTokenEnv"`
 }
 
 // ReportRecipients routes the report's emails. Each group of teams gets one
@@ -419,6 +446,12 @@ func (c *Config) applyDefaults() {
 	if c.Mail.PasswordEnv == "" {
 		c.Mail.PasswordEnv = "MAIL_PASSWORD"
 	}
+	if c.UnusedPVCs.Schedule == "" {
+		c.UnusedPVCs.Schedule = "biweekly on saturdays at 06:00"
+	}
+	if c.UnusedPVCs.LabelTokenEnv == "" {
+		c.UnusedPVCs.LabelTokenEnv = "UNUSED_PVC_LABEL_TOKEN"
+	}
 	if c.Authz.CacheTTL == "" {
 		c.Authz.CacheTTL = "5m"
 	}
@@ -452,7 +485,7 @@ func (c *Config) validate() error {
 		if err := c.Pardis.Validate(); err != nil {
 			return err
 		}
-		if c.API.Enabled || c.Schedules.Enabled || c.Alerts.Enabled || c.BestPractice.Enabled || len(c.Agent.Clusters)+len(c.Agent.GlobalServers)+len(c.Authz.Regions) > 0 {
+		if c.API.Enabled || c.Schedules.Enabled || c.Alerts.Enabled || c.BestPractice.Enabled || c.UnusedPVCs.Enabled || len(c.Agent.Clusters)+len(c.Agent.GlobalServers)+len(c.Authz.Regions) > 0 {
 			return fmt.Errorf("pardisOAuth requires a dedicated DM bot with no shared MCPs, authz regions, API or unattended features")
 		}
 	}
@@ -475,8 +508,22 @@ func (c *Config) validate() error {
 	if c.BestPractice.Enabled && strings.TrimSpace(c.BestPractice.AdminChannel) == "" {
 		return fmt.Errorf("bestPractice.adminChannel is required: previews wait there for a cloud admin's approval")
 	}
-	if c.BestPractice.Enabled && (strings.TrimSpace(c.Mail.Host) == "" || strings.TrimSpace(c.Mail.From) == "") {
-		return fmt.Errorf("mail.host and mail.from are required: the best-practice report is emailed to team admins")
+	if (c.BestPractice.Enabled || c.UnusedPVCs.Enabled) && (strings.TrimSpace(c.Mail.Host) == "" || strings.TrimSpace(c.Mail.From) == "") {
+		return fmt.Errorf("mail.host and mail.from are required when report emails are enabled")
+	}
+	if c.UnusedPVCs.Enabled {
+		pvc := c.UnusedPVCs
+		if strings.TrimSpace(pvc.Path) == "" {
+			return fmt.Errorf("unusedPVCs.path is required for the timer state")
+		}
+		for _, path := range []string{c.BestPractice.Path, c.Schedules.Path, c.Alerts.Path, c.Memory.MemoryPath} {
+			if path != "" && filepath.Clean(path) == filepath.Clean(pvc.Path) {
+				return fmt.Errorf("unusedPVCs.path must be a separate state file")
+			}
+		}
+		if strings.TrimSpace(c.Mail.Host) != "" && strings.TrimSpace(pvc.AdminChannel) == "" && strings.TrimSpace(c.BestPractice.AdminChannel) == "" {
+			return fmt.Errorf("unusedPVCs.adminChannel (or bestPractice.adminChannel) is required when report emails are enabled")
+		}
 	}
 	return nil
 }

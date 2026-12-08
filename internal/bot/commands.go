@@ -39,7 +39,7 @@ var helpVerbs = map[string]bool{
 
 // helpText lists what the bot understands. Features that are switched off are
 // left out rather than advertised and then refused.
-func helpText(schedules, alerts, reports bool) string {
+func helpText(schedules, alerts, reports, pvcTest bool) string {
 	var b strings.Builder
 	b.WriteString("**Ask me anything about your workloads or your networking** — name the namespace and the cluster:\n")
 	b.WriteString("```text\nwhy are the pods in my-namespace on teh-1 crashing?\nare packets being dropped for my-namespace on teh-1?\nis my-namespace hitting its quota?\n```\n")
@@ -80,8 +80,15 @@ func helpText(schedules, alerts, reports bool) string {
 	}
 
 	b.WriteString("\nCluster-admins: `diagnostics` shows every MCP server the bot has, its tool count, and anything not answering.")
-	if reports {
-		b.WriteString(" `report status` shows the best-practice report and when it runs next, `report run` builds one now, " +
+	switch {
+	case reports && pvcTest:
+		b.WriteString(" `report status` shows the latest reports and when they run next, `report run bestpractice` and `report run pvc` build one now, " +
+			"`report approve <id>` sends it to the team admins, and `report resend <id>` retries the emails that did not go out.")
+	case reports:
+		b.WriteString(" `report status` shows the best-practice report and when it runs next, `report run bestpractice` builds one now, " +
+			"`report approve <id>` sends it to the team admins, and `report resend <id>` retries the emails that did not go out.")
+	case pvcTest:
+		b.WriteString(" `report status` shows the PVC report and when it runs next, `report run pvc` builds one now, " +
 			"`report approve <id>` sends it to the team admins, and `report resend <id>` retries the emails that did not go out.")
 	}
 	b.WriteString("\n")
