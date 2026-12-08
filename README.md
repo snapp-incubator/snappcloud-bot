@@ -218,7 +218,7 @@ Three exemption classes:
   severity is investigated rather than dropped.
 - **Best-practice report.** On `bestPractice.schedule`, in `schedules.timezone`
   (e.g. `every saturday at 00:00`, or `biweekly on saturdays at 06:00` for every
-  two weeks, counted from the last timer slot; `report run` does not move it),
+  two weeks, counted from the last timer slot; `report run bestpractice` does not move it),
   the bot scans every cluster for single-instance
   RabbitMQ and Redis, PDBs that block node drains (`maxUnavailable: 0`,
   `minAvailable` ≥ the pod count, overlapping PDBs, drains held up by
@@ -229,7 +229,7 @@ Three exemption classes:
   grouped by the namespace's `snappcloud.io/team` label and the `Team` CR's
   admins, and posted as a **preview** in `bestPractice.adminChannel`. A slot
   missed by more than `bestPractice.catchUp` is skipped, and that channel is
-  told so someone can use `report run`. Nothing is
+  told so someone can use `report run bestpractice`. Nothing is
   sent until a cluster-admin says `report approve <id>` there: the bot then
   scans again, sends only what is still true (what was fixed meanwhile is
   dropped, what is new waits for the next report), and emails it through `mail`
@@ -268,14 +268,18 @@ Three exemption classes:
   Set `unusedPVCs.path` to a separate file on the bot's persistent volume.
   Set `unusedPVCs.clusters` to agent cluster names to limit the scan, and use
   the existing `mail` settings for SMTP. With report email configured, a
-  cluster admin can run `@bot pvc report test` to send a sample to their
-  Mattermost profile email. Deploy this bot version before
-  serving `unused_pvc_audit` on openshift-mcp. The MCP service account also
+  cluster admin can run `@bot report run pvc` to run the same job once on the
+  configured clusters. It syncs labels and sends the same team reports only to
+  the requesting admin’s Mattermost profile address. It requires cluster-admin
+  access to every selected cluster and works while the schedule is off.
+  Labeling uses the configured `unusedPVCs.labelEndpoints`.
+  Deploy this bot version before serving `unused_pvc_audit` on openshift-mcp. The MCP service account also
   needs cluster-wide `list` on `replicationcontrollers` and
   `deploymentconfigs.apps.openshift.io`. The bot logs unreadable clusters
   and skips claims whose team or recipients could not be verified.
   To label claims for cleanup review, set `unusedPVCs.labelEndpoints` to the
-  OpenShift MCP HTTPS `/storage/mcp` endpoint for each enabled cluster. The bot reads
+  OpenShift MCP `/storage/mcp` endpoint for each enabled cluster. Use HTTPS for
+  remote endpoints. Loopback HTTP is available for local testing. The bot reads
   the shared token from `unusedPVCs.labelTokenEnv`, which defaults to
   `UNUSED_PVC_LABEL_TOKEN`. OpenShift MCP scans each configured cluster and sets
   `snappcloud.io/pvc-deletion-candidate=true` on unused claims. Later runs clear

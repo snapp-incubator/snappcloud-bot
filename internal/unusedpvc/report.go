@@ -33,18 +33,27 @@ type notice struct {
 	message mail.Message
 }
 
+type Options struct {
+	Clusters     []string
+	Cc           []string
+	SendInterval time.Duration
+	// Recipient sends every team notice only to this address when set.
+	Recipient string
+}
+
 // Run syncs labels and sends one report per team per cluster where SMTP is enabled.
-func Run(ctx context.Context, caller bestpractice.Caller, clusters, cc []string, smtp Sender, labels *Labeler, pace time.Duration, log *slog.Logger) error {
+func Run(ctx context.Context, caller bestpractice.Caller, smtp Sender, labels *Labeler, opts Options, log *slog.Logger) (int, error) {
+	sent := 0
 	var (
 		notices []notice
 		issues  []error
 	)
-	for _, cluster := range clusters {
+	for _, cluster := range opts.Clusters {
 		if !labels.enabled(cluster) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return errors.Join(append(issues, err)...)
+			return sent, errors.Join(append(issues, err)...)
 		}
 		result, err := labels.sync(ctx, cluster)
 		if err != nil {
@@ -58,11 +67,11 @@ func Run(ctx context.Context, caller bestpractice.Caller, clusters, cc []string,
 		}
 	}
 	if smtp == nil {
-		return errors.Join(issues...)
+		return sent, errors.Join(issues...)
 	}
-	for _, cluster := range clusters {
+	for _, cluster := range opts.Clusters {
 		if err := ctx.Err(); err != nil {
-			return errors.Join(append(issues, err)...)
+			return sent, errors.Join(append(issues, err)...)
 		}
 		mailings, err := collect(ctx, caller, cluster)
 		if err != nil {
@@ -72,19 +81,23 @@ func Run(ctx context.Context, caller bestpractice.Caller, clusters, cc []string,
 	}
 
 	for i, n := range notices {
-		if i > 0 && pace > 0 {
-			timer := time.NewTimer(pace)
+		if i > 0 && opts.SendInterval > 0 {
+			timer := time.NewTimer(opts.SendInterval)
 			select {
 			case <-timer.C:
 			case <-ctx.Done():
 				timer.Stop()
-				return errors.Join(append(issues, ctx.Err())...)
+				return sent, errors.Join(append(issues, ctx.Err())...)
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			return errors.Join(append(issues, err)...)
+			return sent, errors.Join(append(issues, err)...)
 		}
-		n.message.Cc = cc
+		n.message.Cc = opts.Cc
+		if opts.Recipient != "" {
+			n.message.To = []string{opts.Recipient}
+			n.message.Cc = nil
+		}
 		rejected, err := smtp.Send(ctx, n.message)
 		switch {
 		case err != nil:
@@ -92,13 +105,14 @@ func Run(ctx context.Context, caller bestpractice.Caller, clusters, cc []string,
 		case len(rejected) > 0:
 			issues = append(issues, fmt.Errorf("%s/%s: PVC notice only partially delivered (%d recipients rejected)", n.cluster, n.team, len(rejected)))
 		default:
+			sent++
 			log.Info("unused PVC notice sent", "cluster", n.cluster, "team", n.team, "recipients", len(n.message.To))
 		}
 	}
-	return errors.Join(issues...)
+	return sent, errors.Join(issues...)
 }
 
-func collect(ctx context.Context, caller bestpractice.Caller, cluster string) ([]notice, error) {
+func scanClaims(ctx context.Context, caller bestpractice.Caller, cluster string) ([]claim, error) {
 	raw, err := caller.CallSystemTool(ctx, cluster, toolAudit, map[string]any{})
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", toolAudit, err)
@@ -112,16 +126,23 @@ func collect(ctx context.Context, caller bestpractice.Caller, cluster string) ([
 	if report.Items == nil {
 		return nil, fmt.Errorf("%s returned no items field", toolAudit)
 	}
-	if len(report.Items) == 0 {
-		return nil, nil
-	}
-
-	byTeam := make(map[string][]claim)
-	unowned := 0
 	for _, pvc := range report.Items {
 		if pvc.Namespace == "" || pvc.Name == "" {
 			return nil, fmt.Errorf("%s returned a PVC without a namespace or name", toolAudit)
 		}
+	}
+	return report.Items, nil
+}
+
+func collect(ctx context.Context, caller bestpractice.Caller, cluster string) ([]notice, error) {
+	claims, err := scanClaims(ctx, caller, cluster)
+	if err != nil || len(claims) == 0 {
+		return nil, err
+	}
+
+	byTeam := make(map[string][]claim)
+	unowned := 0
+	for _, pvc := range claims {
 		if pvc.Team == "" {
 			unowned++
 			continue
@@ -136,7 +157,7 @@ func collect(ctx context.Context, caller bestpractice.Caller, cluster string) ([
 		return nil, errors.Join(issues...)
 	}
 
-	raw, err = caller.CallSystemTool(ctx, cluster, bestpractice.ToolTeams, map[string]any{})
+	raw, err := caller.CallSystemTool(ctx, cluster, bestpractice.ToolTeams, map[string]any{})
 	if err != nil {
 		return nil, errors.Join(append(issues, fmt.Errorf("%s: %w", bestpractice.ToolTeams, err))...)
 	}

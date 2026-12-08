@@ -262,10 +262,10 @@ func (f *reportFixture) latest(t *testing.T) bestpractice.Report {
 
 func TestReportCommandsAreForClusterAdmins(t *testing.T) {
 	f := newReportFixture(t)
-	if got := f.say(t, "tenant@snapp.cab", adminChannel, "report run"); !strings.Contains(got, "for cluster-admins") {
+	if got := f.say(t, "tenant@snapp.cab", adminChannel, "report run bestpractice"); !strings.Contains(got, "for cluster-admins") {
 		t.Errorf("tenant got %q", got)
 	}
-	if got := f.say(t, "admin@snapp.cab", "random", "report run"); !strings.Contains(got, "report channel") {
+	if got := f.say(t, "admin@snapp.cab", "random", "report run bestpractice"); !strings.Contains(got, "report channel") {
 		t.Errorf("wrong channel got %q", got)
 	}
 	if _, ok := f.store.Latest(time.Now()); ok {
@@ -282,7 +282,7 @@ func TestReportQuestionGoesToTheAgent(t *testing.T) {
 
 func TestReportBuildPostsPreview(t *testing.T) {
 	f := newReportFixture(t)
-	f.say(t, "admin@snapp.cab", adminChannel, "report run")
+	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	r := f.latest(t)
 	if r.Status != bestpractice.StatusPending || len(r.Findings) != 4 || len(r.Sendable()) != 3 {
 		t.Fatalf("report = %+v", r)
@@ -323,7 +323,7 @@ func TestReportSlotSkippedTellsTheAdminChannel(t *testing.T) {
 		t.Fatalf("posts = %+v", posts)
 	}
 	for _, want := range []string{"skipped", bestpractice.FormatTime(time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC), time.UTC),
-		bestpractice.FormatTime(time.Date(2026, 11, 28, 6, 0, 0, 0, time.UTC), time.UTC), "`report run`"} {
+		bestpractice.FormatTime(time.Date(2026, 11, 28, 6, 0, 0, 0, time.UTC), time.UTC), "`report run bestpractice`"} {
 		if !strings.Contains(posts[0].msg, want) {
 			t.Errorf("message missing %q:\n%s", want, posts[0].msg)
 		}
@@ -332,7 +332,7 @@ func TestReportSlotSkippedTellsTheAdminChannel(t *testing.T) {
 
 func TestReportApproveSendsWhatStillHolds(t *testing.T) {
 	f := newReportFixture(t)
-	f.say(t, "admin@snapp.cab", adminChannel, "report run")
+	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	id := f.latest(t).ID
 
 	// pay-prod is fixed before approval.
@@ -374,7 +374,7 @@ func TestReportApproveSendsWhatStillHolds(t *testing.T) {
 // one refused on every try is reported as not sent.
 func TestReportRetriesAnEmailRefusedForNow(t *testing.T) {
 	f := newReportFixture(t)
-	f.say(t, "admin@snapp.cab", adminChannel, "report run")
+	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	f.mail.rateLimited = 2
 	f.say(t, "admin@snapp.cab", adminChannel, "report approve "+f.latest(t).ID)
 	if d := f.latest(t).Delivery; !slices.Equal(d.Sent, []string{"pay", bestpractice.OthersName}) || len(d.SendFailed) != 0 {
@@ -385,7 +385,7 @@ func TestReportRetriesAnEmailRefusedForNow(t *testing.T) {
 	}
 
 	f = newReportFixture(t)
-	f.say(t, "admin@snapp.cab", adminChannel, "report run")
+	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	f.mail.rateLimited = 1 + reportRetries
 	f.say(t, "admin@snapp.cab", adminChannel, "report approve "+f.latest(t).ID)
 	if d := f.latest(t).Delivery; !slices.Equal(d.Sent, []string{bestpractice.OthersName}) ||
@@ -397,7 +397,7 @@ func TestReportRetriesAnEmailRefusedForNow(t *testing.T) {
 // resend sends only the emails that did not go out, and records them sent.
 func TestReportResendSendsWhatFailed(t *testing.T) {
 	f := newReportFixture(t)
-	f.say(t, "admin@snapp.cab", adminChannel, "report run")
+	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	id := f.latest(t).ID
 	if got := f.say(t, "admin@snapp.cab", adminChannel, "report resend "+id); !strings.Contains(got, "not sent yet") {
 		t.Errorf("resend before approval = %q", got)
@@ -441,7 +441,7 @@ func TestReportResendSendsWhatFailed(t *testing.T) {
 // the cc, and each carries only its own teams in a PDF.
 func TestReportEmailContent(t *testing.T) {
 	f := newReportFixture(t)
-	f.say(t, "admin@snapp.cab", adminChannel, "report run")
+	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	f.say(t, "admin@snapp.cab", adminChannel, "report approve "+f.latest(t).ID)
 
 	pay, others := f.mail.to("alice@snapp.cab"), f.mail.to("tech-ems@snapp.cab")
@@ -481,7 +481,7 @@ func TestReportEmailContent(t *testing.T) {
 func TestReportWithoutRecipientsIsNotSent(t *testing.T) {
 	f := newReportFixture(t)
 	f.svc.report.Routing = bestpractice.Routing{Groups: [][]string{{"pay"}}}
-	f.say(t, "admin@snapp.cab", adminChannel, "report run")
+	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	f.say(t, "admin@snapp.cab", adminChannel, "report approve "+f.latest(t).ID)
 
 	d := f.latest(t).Delivery
@@ -504,7 +504,7 @@ func TestReportWithoutRecipientsIsNotSent(t *testing.T) {
 
 func TestReportPreviewShowsTheTeamsEmail(t *testing.T) {
 	f := newReportFixture(t)
-	f.say(t, "admin@snapp.cab", adminChannel, "report run")
+	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	got := f.say(t, "admin@snapp.cab", adminChannel, "report preview "+f.latest(t).ID+" ops")
 	for _, want := range []string{"**To:** tech-ems@snapp.cab", "**Cc:** cto@snapp.cab", "**Attached:** snappcloud-best-practice-",
 		"(other teams)", "The attached PDF"} {
@@ -531,7 +531,7 @@ func TestReportPreviewShowsTheTeamsEmail(t *testing.T) {
 
 func TestReportPreviewListsFindingsWhenThePDFCannotBeUploaded(t *testing.T) {
 	f := newReportFixture(t)
-	f.say(t, "admin@snapp.cab", adminChannel, "report run")
+	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	f.mm.uploadErr = errors.New("file attachments are disabled")
 	got := f.say(t, "admin@snapp.cab", adminChannel, "report preview "+f.latest(t).ID+" ops")
 	for _, want := range []string{"**To:** tech-ems@snapp.cab", "could not be attached",
@@ -544,7 +544,7 @@ func TestReportPreviewListsFindingsWhenThePDFCannotBeUploaded(t *testing.T) {
 
 func TestReportRejectAndExclude(t *testing.T) {
 	f := newReportFixture(t)
-	f.say(t, "admin@snapp.cab", adminChannel, "report run")
+	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	id := f.latest(t).ID
 
 	if got := f.say(t, "admin@snapp.cab", adminChannel, "report exclude "+id+" nope"); !strings.Contains(got, "no findings for nope") {
@@ -571,7 +571,7 @@ func TestReportRejectAndExclude(t *testing.T) {
 // summary posts even when the job's time ran out.
 func TestReportSummaryNamesRecheckFailuresAndSurvivesTimeout(t *testing.T) {
 	f := newReportFixture(t)
-	f.say(t, "admin@snapp.cab", adminChannel, "report run")
+	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	id := f.latest(t).ID
 
 	f.svc.report.Collect = func(context.Context) bestpractice.Inventory {

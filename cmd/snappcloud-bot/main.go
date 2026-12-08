@@ -214,7 +214,8 @@ func run(configPath, addr string, log *slog.Logger) error {
 	var reportStore *bestpractice.Store
 	var reportOpts *bot.ReportOptions
 	var mailer *mail.Sender
-	if cfg.BestPractice.Enabled || cfg.UnusedPVCs.Enabled {
+	pvcPreviewEnabled := len(cfg.UnusedPVCs.Clusters) > 0 && cfg.Mail.Host != ""
+	if cfg.BestPractice.Enabled || cfg.UnusedPVCs.Enabled || pvcPreviewEnabled {
 		mailer, err = newMailer(cfg.Mail)
 		if err != nil {
 			return err
@@ -272,7 +273,7 @@ func run(configPath, addr string, log *slog.Logger) error {
 			Pace:         sendInterval,
 		}
 	}
-	pvcRunner, err := newUnusedPVCRunner(cfg.UnusedPVCs, theBrain, mailer, loc, log)
+	pvc, err := newPVCReports(cfg.UnusedPVCs, theBrain, mailer, loc, log)
 	if err != nil {
 		return err
 	}
@@ -292,10 +293,8 @@ func run(configPath, addr string, log *slog.Logger) error {
 		AlertAggregator: alertAgg,
 		Reports:         reportOpts,
 	}, log)
-	if mailer != nil {
-		svc.SetPVCEmailTest(func(ctx context.Context, to string) error {
-			return unusedpvc.SendTestEmail(ctx, mailer, to)
-		})
+	if pvc != nil {
+		svc.SetPVCReport(pvc.runner, pvc.clusters, pvc.run)
 	}
 	if o := cfg.Pardis; o != nil {
 		transport, err := o.Transport()
@@ -377,10 +376,11 @@ func run(configPath, addr string, log *slog.Logger) error {
 			"next", next, "adminChannel", bp.AdminChannel, "mail", cfg.Mail.Host,
 			"groups", len(bp.Recipients.Groups), "others", len(bp.Recipients.Others), "cc", len(bp.Recipients.Cc))
 	}
-	if pvcRunner != nil {
-		go pvcRunner.Start(ctx)
-		next, _ := pvcRunner.Next()
-		log.Info("unused PVC report enabled", "schedule", cfg.UnusedPVCs.Schedule, "next", next)
+	if pvc != nil {
+		go pvc.runner.Start(ctx)
+		if next, ok := pvc.runner.Next(); ok {
+			log.Info("unused PVC report enabled", "schedule", cfg.UnusedPVCs.Schedule, "next", next)
+		}
 	}
 
 	go serveHealth(ctx, addr, log)
@@ -662,13 +662,30 @@ func newMailer(c config.Mail) (*mail.Sender, error) {
 		From: c.From, ReplyTo: c.ReplyTo, Timeout: timeout})
 }
 
-func newUnusedPVCRunner(c config.UnusedPVCs, b *brain.Brain, mailer *mail.Sender, loc *time.Location, log *slog.Logger) (*schedule.SlotRunner, error) {
-	if !c.Enabled {
+type pvcReports struct {
+	runner   *schedule.SlotRunner
+	clusters []string
+	run      func(context.Context, string) (int, error)
+}
+
+func newPVCReports(c config.UnusedPVCs, b *brain.Brain, mailer *mail.Sender, loc *time.Location, log *slog.Logger) (*pvcReports, error) {
+	if !c.Enabled && mailer == nil {
 		return nil, nil
 	}
-	slots, err := schedule.ParseSlots(c.Schedule, loc)
-	if err != nil {
-		return nil, fmt.Errorf("unusedPVCs.schedule: %w", err)
+	var (
+		slots *schedule.Slots
+		store schedule.SlotStore
+		err   error
+	)
+	if c.Enabled {
+		slots, err = schedule.ParseSlots(c.Schedule, loc)
+		if err != nil {
+			return nil, fmt.Errorf("unusedPVCs.schedule: %w", err)
+		}
+		store, err = schedule.OpenSlotFile(c.Path)
+		if err != nil {
+			return nil, fmt.Errorf("unusedPVCs.path: %w", err)
+		}
 	}
 	timeout := time.Hour
 	if c.Timeout != "" {
@@ -684,18 +701,10 @@ func newUnusedPVCRunner(c config.UnusedPVCs, b *brain.Brain, mailer *mail.Sender
 			return nil, fmt.Errorf("unusedPVCs.sendInterval must be a nonnegative duration")
 		}
 	}
-	known := b.ClusterNames()
-	clusters := slices.Clone(c.Clusters)
-	if len(clusters) == 0 {
-		clusters = known
+	clusters, err := pvcReportClusters(c.Clusters, b.ClusterNames())
+	if err != nil {
+		return nil, err
 	}
-	for _, name := range clusters {
-		if !slices.Contains(known, name) {
-			return nil, fmt.Errorf("unusedPVCs.clusters: unknown cluster %q", name)
-		}
-	}
-	slices.Sort(clusters)
-	clusters = slices.Compact(clusters)
 	var labels *unusedpvc.Labeler
 	if len(c.LabelEndpoints) > 0 {
 		for cluster := range c.LabelEndpoints {
@@ -708,11 +717,33 @@ func newUnusedPVCRunner(c config.UnusedPVCs, b *brain.Brain, mailer *mail.Sender
 			return nil, fmt.Errorf("configure unused PVC labeling (%s): %w", c.LabelTokenEnv, err)
 		}
 	}
-	store, err := schedule.OpenSlotFile(c.Path)
-	if err != nil {
-		return nil, fmt.Errorf("unusedPVCs.path: %w", err)
+	var sender unusedpvc.Sender
+	if mailer != nil {
+		sender = mailer
 	}
-	return schedule.NewSlotRunner(store, slots, func(ctx context.Context) error {
-		return unusedpvc.Run(ctx, b, clusters, c.Cc, mailer, labels, pace, log)
-	}, schedule.SlotRunnerOptions{Name: "unused PVC report", Timeout: timeout}, log), nil
+	run := func(ctx context.Context, to string) (int, error) {
+		return unusedpvc.Run(ctx, b, sender, labels, unusedpvc.Options{
+			Clusters: clusters, Cc: c.Cc, SendInterval: pace, Recipient: to,
+		}, log)
+	}
+	runner := schedule.NewSlotRunner(store, slots, func(ctx context.Context) error {
+		_, err := run(ctx, "")
+		return err
+	}, schedule.SlotRunnerOptions{Name: "unused PVC report", Timeout: timeout}, log)
+	return &pvcReports{runner: runner, clusters: clusters, run: run}, nil
+}
+
+func pvcReportClusters(configured, known []string) ([]string, error) {
+	clusters := slices.Clone(configured)
+	if len(clusters) == 0 {
+		clusters = known
+	}
+	for _, name := range clusters {
+		if !slices.Contains(known, name) {
+			return nil, fmt.Errorf("unusedPVCs.clusters: unknown cluster %q", name)
+		}
+	}
+	slices.Sort(clusters)
+	clusters = slices.Compact(clusters)
+	return clusters, nil
 }

@@ -66,9 +66,11 @@ type Service struct {
 	// worker pool. Nil when schedules are disabled.
 	trigger func(schedule.Entry) error
 	// report is the scheduled best-practice report; nil when disabled.
-	report       *reportFeature
-	pvcEmailTest func(context.Context, string) error
-	log          *slog.Logger
+	report            *reportFeature
+	pvcRunner         *schedule.SlotRunner
+	pvcRun            func(context.Context, string) (int, error)
+	pvcReportClusters []string
+	log               *slog.Logger
 }
 
 // Options carries the optional settings for New.
@@ -461,7 +463,7 @@ func (s *Service) runCommand(ctx context.Context, p mattermost.Post, user matter
 	// to know how to ask, and it costs nothing to produce.
 	command := normalizeCommand(query)
 	if helpVerbs[command] {
-		s.replyTo(ctx, p, helpText(s.sched != nil, s.alertChannels != nil, s.report != nil, s.pvcEmailTest != nil))
+		s.replyTo(ctx, p, helpText(s.sched != nil, s.alertChannels != nil, s.report != nil, s.pvcRunner != nil))
 		return true, "help"
 	}
 
@@ -480,13 +482,13 @@ func (s *Service) runCommand(ctx context.Context, p mattermost.Post, user matter
 		return true, "ignore_command"
 	}
 
+	if command == "report run pvc" || command == "reports run pvc" {
+		s.replyTo(ctx, p, s.runPVCReport(ctx, p, user, identity))
+		return true, "report_command"
+	}
 	if handled, reply := s.reportCommand(ctx, identity, p, query); handled {
 		s.replyTo(ctx, p, reply)
 		return true, "report_command"
-	}
-	if command == "pvc report test" {
-		s.replyTo(ctx, p, s.sendPVCEmailTest(ctx, p, user, identity))
-		return true, "pvc_report_test"
 	}
 
 	if handled, reply := s.diagnosticsCommand(ctx, identity, p, query); handled {

@@ -65,7 +65,7 @@ type BestPractice struct {
 	// Schedule is a fixed daily, weekly or biweekly time in
 	// schedules.timezone, e.g. "every saturday at 00:00" or "biweekly on
 	// saturdays at 06:00" (every two weeks, counted from the last timer slot;
-	// `report run` does not move it). Empty = no timer, only `report run`.
+	// `report run bestpractice` does not move it). Empty = no timer, only `report run bestpractice`.
 	Schedule string `yaml:"schedule"`
 	// CatchUp is how late a slot missed during downtime may still fire
 	// (default 12h). Later than that it is skipped, and AdminChannel is told.

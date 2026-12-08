@@ -123,7 +123,7 @@ func (s *Service) SetReportRunner(r reportRunner) {
 }
 
 // BuildReport audits the clusters, stores the report as pending and posts its
-// preview to the admin channel. The timer and `report run` both come here.
+// preview to the admin channel. The timer and `report run bestpractice` both come here.
 func (s *Service) BuildReport(ctx context.Context) error {
 	rf := s.report
 	inv := rf.Collect(ctx)
@@ -200,7 +200,7 @@ func (s *Service) ReportSlotSkipped(slot, next time.Time) {
 	rf := s.report
 	msg := fmt.Sprintf("⚠️ The best-practice report due %s was skipped: it was already later than "+
 		"`bestPractice.catchUp` allows (the bot was down, or the schedule changed). "+
-		"The next scheduled run is %s; `report run` builds one now.",
+		"The next scheduled run is %s; `report run bestpractice` builds one now.",
 		bestpractice.FormatTime(slot, rf.Location), bestpractice.FormatTime(next, rf.Location))
 	if err := s.post(context.Background(), rf.AdminChannel, "", msg); err != nil {
 		s.log.Warn("best-practice report: could not post the skipped slot", "slot", slot, "err", err)
@@ -229,9 +229,6 @@ var reportSubcommands = map[string]bool{
 // reportCommand handles `report …`. Cluster-admins only, and only in the
 // admin channel or a DM: a preview names every team's problems.
 func (s *Service) reportCommand(ctx context.Context, identity string, p mattermost.Post, query string) (bool, string) {
-	if s.report == nil {
-		return false, ""
-	}
 	fields := strings.Fields(normalizeCommand(query))
 	if len(fields) == 0 || (fields[0] != "report" && fields[0] != "reports") {
 		return false, ""
@@ -244,6 +241,15 @@ func (s *Service) reportCommand(ctx context.Context, identity string, p mattermo
 		return false, ""
 	}
 	args := fields[min(len(fields), 2):]
+	if sub == "run" && (len(args) != 1 || args[0] != "bestpractice") {
+		return true, "Use `report run bestpractice` or `report run pvc`."
+	}
+	if s.report == nil {
+		if sub == "run" {
+			return true, "The best-practice report is unavailable on this bot."
+		}
+		return false, ""
+	}
 
 	if !p.IsDirect() && p.ChannelID != s.report.AdminChannel {
 		return true, "Report commands work in the cloud-admin report channel, or in a direct message with me."
@@ -308,7 +314,7 @@ func (s *Service) reportStatus() string {
 		if next, ok := rf.runner.Next(); ok {
 			fmt.Fprintf(&b, "\nNext scheduled run: %s.", bestpractice.FormatTime(next, rf.Location))
 		} else {
-			b.WriteString("\nNo schedule is configured; `report run` builds one.")
+			b.WriteString("\nNo schedule is configured; `report run bestpractice` builds one.")
 		}
 	}
 	return b.String()
@@ -356,7 +362,7 @@ func (s *Service) notPendingReason(r bestpractice.Report) string {
 		if r.SupersededBy != "" {
 			return fmt.Sprintf("Report `%s` expired: report `%s` replaced it.", r.ID, r.SupersededBy)
 		}
-		return fmt.Sprintf("Report `%s` expired at %s: its data is too old to send. `report run` builds a fresh one.",
+		return fmt.Sprintf("Report `%s` expired at %s: its data is too old to send. `report run bestpractice` builds a fresh one.",
 			r.ID, bestpractice.FormatTime(r.Expires, loc))
 	}
 	return ""

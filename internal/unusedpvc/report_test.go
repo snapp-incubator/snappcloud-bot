@@ -58,7 +58,9 @@ func TestRunUsesOnlyThatClustersTeamAdmins(t *testing.T) {
 	sender := &recordingSender{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cc := []string{"storage@example.com", "ops@example.com"}
-	err := Run(t.Context(), caller, []string{"teh1", "inaccessible", "teh2", "empty"}, cc, sender, nil, 0, log)
+	_, err := Run(t.Context(), caller, sender, nil, Options{
+		Clusters: []string{"teh1", "inaccessible", "teh2", "empty"}, Cc: cc,
+	}, log)
 	if err == nil {
 		t.Fatal("expected a warning for each unroutable cluster or finding")
 	}
@@ -128,18 +130,46 @@ func TestNoticeEmailEscapesTableValues(t *testing.T) {
 	}
 }
 
-func TestSendTestEmailUsesSampleClaims(t *testing.T) {
+func TestRunRoutesTheSameTeamReportsOnlyToRequester(t *testing.T) {
+	const requester = "requester@example.com"
+	caller := fakeCaller{
+		"teh1": {
+			"unused_pvc_audit": `{"items":[{"namespace":"app","name":"disk","team":"pay"},{"namespace":"app","name":"data-db","team":"core"}]}`,
+			"list_teams":       `{"teams":[{"team":"pay","admins":["pay@example.com"]},{"team":"core","admins":["core@example.com"]}]}`,
+		},
+		"teh2": {"unused_pvc_audit": `{"items":[]}`},
+	}
 	sender := &recordingSender{}
-	if err := SendTestEmail(t.Context(), sender, "admin@example.com"); err != nil {
-		t.Fatal(err)
+	opts := Options{Clusters: []string{"teh1", "teh2"}, Cc: []string{"ops@example.com"}}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if sent, err := Run(t.Context(), caller, sender, nil, opts, log); err != nil || sent != 2 {
+		t.Fatalf("scheduled run: sent %d, error %v", sent, err)
 	}
-	if len(sender.messages) != 1 {
-		t.Fatalf("sent %d messages, want one", len(sender.messages))
+	scheduled := sender.messages
+	sender.messages = nil
+	var labeled []string
+	labels := &Labeler{clients: make(map[string]labelToolClient)}
+	for _, cluster := range opts.Clusters {
+		labels.clients[cluster] = labelCall(func(tool string, _ map[string]any) (string, error) {
+			if tool != labelTool || len(sender.messages) != 0 {
+				t.Fatalf("unexpected label tool call %q, sent %d messages", tool, len(sender.messages))
+			}
+			labeled = append(labeled, cluster)
+			return `{"labeled":1,"cleared":0,"failed":0}`, nil
+		})
 	}
-	msg := sender.messages[0]
-	if !slices.Equal(msg.To, []string{"admin@example.com"}) || !strings.HasPrefix(msg.Subject, "[TEST] ") ||
-		!strings.Contains(msg.Text, "example-prod | old-cache | No workload reference") ||
-		!strings.Contains(msg.HTML, ">Workload scaled to zero</td>") {
-		t.Fatalf("unexpected sample email: %+v", msg)
+	opts.Recipient = requester
+	sent, err := Run(t.Context(), caller, sender, labels, opts, log)
+	if err != nil || sent != 2 || len(sender.messages) != 2 || !slices.Equal(labeled, opts.Clusters) {
+		t.Fatalf("manual run: sent %d, labeled %v, error %v", sent, labeled, err)
+	}
+	for i, msg := range sender.messages {
+		want := scheduled[i]
+		if !slices.Equal(msg.To, []string{requester}) || len(msg.Cc) != 0 {
+			t.Fatalf("test report recipients: To %v, Cc %v", msg.To, msg.Cc)
+		}
+		if msg.Subject != want.Subject || msg.Text != want.Text || msg.HTML != want.HTML {
+			t.Fatal("manual report does not match the scheduled team report")
+		}
 	}
 }

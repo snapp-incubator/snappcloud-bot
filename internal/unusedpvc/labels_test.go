@@ -53,17 +53,36 @@ func TestRunLabelsIndependentlyOfEmail(t *testing.T) {
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	clusters := []string{"teh1", "teh2"}
-	err := Run(t.Context(), caller, clusters, []string{"ops@example.com"}, selectiveSender{}, labeler, 0, log)
+	_, err := Run(t.Context(), caller, selectiveSender{}, labeler, Options{Clusters: clusters, Cc: []string{"ops@example.com"}}, log)
 	if err == nil || !strings.Contains(err.Error(), "1 recipients rejected") {
 		t.Fatalf("expected failed delivery to be reported, got %v", err)
 	}
 	if calls["teh1"] != 1 || calls["teh2"] != 1 {
 		t.Fatalf("expected label sync on both clusters, got %v", calls)
 	}
-	if err := Run(t.Context(), nil, clusters, nil, nil, labeler, 0, log); err != nil {
+	if _, err := Run(t.Context(), nil, nil, labeler, Options{Clusters: clusters}, log); err != nil {
 		t.Fatal(err)
 	}
 	if calls["teh1"] != 2 || calls["teh2"] != 2 {
 		t.Fatalf("expected label sync with no mailer, got %v", calls)
+	}
+}
+
+func TestNewLabelerAllowsOnlyHTTPSOrLoopbackHTTP(t *testing.T) {
+	for _, url := range []string{
+		"https://mcp.example.com/storage/mcp", "http://localhost:8080/storage/mcp",
+		"http://127.0.0.1:8080/storage/mcp", "http://[::1]:8080/storage/mcp",
+	} {
+		if _, err := NewLabeler(map[string]string{"teh1": url}, strings.Repeat("a", 32)); err != nil {
+			t.Errorf("valid endpoint %q: %v", url, err)
+		}
+	}
+	for _, url := range []string{
+		"http://mcp.example.com/storage/mcp", "http://localhost.example.com/storage/mcp",
+		"http://localhost@mcp.example.com/storage/mcp",
+	} {
+		if _, err := NewLabeler(map[string]string{"teh1": url}, strings.Repeat("a", 32)); err == nil {
+			t.Errorf("accepted invalid endpoint %q", url)
+		}
 	}
 }

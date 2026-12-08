@@ -1,7 +1,6 @@
 package unusedpvc
 
 import (
-	"context"
 	"fmt"
 	"html"
 	"html/template"
@@ -13,36 +12,20 @@ import (
 // The template escapes names and other values from the cluster.
 var emailTemplate = template.Must(template.New("unused-pvc-email").Parse(`<!doctype html>
 <html><body style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2328;max-width:720px">
-<p>Hi {{.Team}} team,</p>
+<p>{{.Greeting}}</p>
 <p>{{.Intro}}</p>
 <p><strong>{{.DeletionNotice}}</strong></p>
+{{if .Rows}}
 <table style="border-collapse:collapse;font-size:14px">
 <thead><tr>{{range .Columns}}<th scope="col" style="text-align:left;padding:6px 12px;border-bottom:1px solid #d1d9e0">{{.}}</th>{{end}}</tr></thead>
 <tbody>
 {{range .Rows}}<tr>{{range .}}<td style="vertical-align:top;padding:6px 12px;border-bottom:1px solid #eaeef2;overflow-wrap:anywhere">{{.}}</td>{{end}}</tr>
 {{end}}</tbody>
 </table>
-<p>{{.ReviewRequest}}</p>
+{{end}}{{if .ReviewRequest}}<p>{{.ReviewRequest}}</p>{{end}}
 <p>SnappCloud</p>
 </body></html>
 `))
-
-// SendTestEmail sends the report template with sample claims to a single address.
-func SendTestEmail(ctx context.Context, smtp Sender, to string) error {
-	message := noticeMessage("example-cluster", "example", []string{to}, []claim{
-		{Namespace: "example-prod", Name: "old-cache"},
-		{Namespace: "example-staging", Name: "data-postgres-0", ScaledBy: []string{"StatefulSet/postgres"}},
-	})
-	message.Subject = "[TEST] " + message.Subject
-	rejected, err := smtp.Send(ctx, message)
-	if err != nil {
-		return err
-	}
-	if len(rejected) > 0 {
-		return fmt.Errorf("SMTP rejected the test email recipient")
-	}
-	return nil
-}
 
 func noticeMessage(cluster, team string, to []string, claims []claim) mail.Message {
 	description := "unused persistent volume claims (PVCs)"
@@ -50,20 +33,22 @@ func noticeMessage(cluster, team string, to []string, claims []claim) mail.Messa
 		description = "unused persistent volume claim (PVC)"
 	}
 	data := struct {
-		Team           string
+		Greeting       string
 		Intro          string
 		DeletionNotice string
 		ReviewRequest  string
 		Columns        [4]string
 		Rows           [][4]string
 	}{
-		Team:           team,
+		Greeting:       fmt.Sprintf("Hi %s team,", team),
 		Intro:          fmt.Sprintf("The latest storage scan found %d %s in %s.", len(claims), description, cluster),
 		DeletionNotice: "The PVCs listed below will be automatically deleted in two weeks.",
 		ReviewRequest:  "If you still need a PVC, contact the Cloud Service Desk before then and include the namespace and PVC name.",
 		Columns:        [4]string{"Namespace", "PVC", "Reason", "Workload"},
 		Rows:           make([][4]string, 0, len(claims)),
 	}
+	subject := fmt.Sprintf("[%s] Unused PVC report for %s", cluster, team)
+
 	for _, pvc := range claims {
 		reason, workload := "No workload reference", "—"
 		if len(pvc.ScaledBy) > 0 {
@@ -74,12 +59,20 @@ func noticeMessage(cluster, team string, to []string, claims []claim) mail.Messa
 	}
 
 	var text strings.Builder
-	fmt.Fprintf(&text, "Hi %s team,\n\n%s\n\n%s\n\n", data.Team, data.Intro, data.DeletionNotice)
-	text.WriteString(strings.Join(data.Columns[:], " | ") + "\n")
+	fmt.Fprintf(&text, "%s\n\n%s\n\n%s\n\n", data.Greeting, data.Intro, data.DeletionNotice)
+	if len(data.Rows) > 0 {
+		text.WriteString(strings.Join(data.Columns[:], " | ") + "\n")
+	}
 	for _, row := range data.Rows {
 		text.WriteString(strings.Join(row[:], " | ") + "\n")
 	}
-	fmt.Fprintf(&text, "\n%s\n\nSnappCloud\n", data.ReviewRequest)
+	if len(data.Rows) > 0 {
+		text.WriteByte('\n')
+	}
+	if data.ReviewRequest != "" {
+		fmt.Fprintf(&text, "%s\n\n", data.ReviewRequest)
+	}
+	text.WriteString("SnappCloud\n")
 
 	var markup strings.Builder
 	if err := emailTemplate.Execute(&markup, data); err != nil {
@@ -88,7 +81,7 @@ func noticeMessage(cluster, team string, to []string, claims []claim) mail.Messa
 	}
 	return mail.Message{
 		To:      to,
-		Subject: fmt.Sprintf("[%s] Unused PVC report for %s", cluster, team),
+		Subject: subject,
 		Text:    text.String(),
 		HTML:    markup.String(),
 	}

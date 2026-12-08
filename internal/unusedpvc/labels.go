@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"time"
 
@@ -27,7 +28,7 @@ type labelToolClient interface {
 
 const labelTool = "sync_unused_pvc_labels"
 
-// NewLabeler accepts the full HTTPS URL for each enabled cluster.
+// NewLabeler uses HTTPS for remote endpoints and permits HTTP on loopback for local testing.
 func NewLabeler(endpoints map[string]string, token string) (*Labeler, error) {
 	if len(token) < 32 {
 		return nil, fmt.Errorf("the PVC label token must be at least 32 characters")
@@ -35,8 +36,13 @@ func NewLabeler(endpoints map[string]string, token string) (*Labeler, error) {
 	clients := make(map[string]labelToolClient, len(endpoints))
 	for cluster, endpoint := range endpoints {
 		u, err := url.Parse(endpoint)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
-			return nil, fmt.Errorf("unusedPVCs.labelEndpoints[%q] must be an HTTPS URL", cluster)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return nil, fmt.Errorf("unusedPVCs.labelEndpoints[%q] must be an HTTPS or loopback HTTP URL", cluster)
+		}
+		host := u.Hostname()
+		loopback := host == "localhost" || net.ParseIP(host).IsLoopback()
+		if u.Scheme != "https" && (u.Scheme != "http" || !loopback) {
+			return nil, fmt.Errorf("unusedPVCs.labelEndpoints[%q] must be an HTTPS or loopback HTTP URL", cluster)
 		}
 		clients[cluster] = mcp.NewBearer(u.String(), token, 5*time.Minute, labelTool)
 	}
