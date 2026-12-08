@@ -11,8 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/snapp-incubator/snappcloud-bot/internal/botoauth"
 	"gopkg.in/yaml.v3"
+
+	"github.com/snapp-incubator/snappcloud-bot/internal/botoauth"
 )
 
 // Config is the root configuration document.
@@ -103,6 +104,7 @@ type UnusedPVCs struct {
 	Clusters     []string `yaml:"clusters"` // defaults to all agent clusters
 	Timeout      string   `yaml:"timeout"`
 	SendInterval string   `yaml:"sendInterval"`
+	Cc           []string `yaml:"cc"` // copied on each team notice
 	// LabelEndpoints enables the candidate label on the configured clusters.
 	LabelEndpoints map[string]string `yaml:"labelEndpoints"`
 	LabelTokenEnv  string            `yaml:"labelTokenEnv"`

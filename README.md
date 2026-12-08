@@ -277,9 +277,10 @@ Three exemption classes:
   To label claims for cleanup review, set `unusedPVCs.labelEndpoints` to the
   OpenShift MCP HTTPS `/storage/mcp` endpoint for each enabled cluster. The bot reads
   the shared token from `unusedPVCs.labelTokenEnv`, which defaults to
-  `UNUSED_PVC_LABEL_TOKEN`. After SMTP accepts a team notice, OpenShift MCP
-  rechecks the listed claims before setting `snappcloud.io/pvc-deletion-candidate=true`.
-  Later runs clear that label from claims that are in use. Recheck a claim's
+  `UNUSED_PVC_LABEL_TOKEN`. OpenShift MCP scans each configured cluster and sets
+  `snappcloud.io/pvc-deletion-candidate=true` on unused claims. Later runs clear
+  that label from claims back in use. For labeling alone, leave `mail.host` empty
+  and disable the best-practice report. Recheck a claim's
   usage before any separate cleanup.
 - **Memory.** Per Mattermost thread (and each DM), a transcript is kept and
   replayed for context; persisted to a file (`memory.memoryPath`, a PVC) so it

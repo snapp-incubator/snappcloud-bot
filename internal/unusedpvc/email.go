@@ -28,7 +28,7 @@ var emailTemplate = template.Must(template.New("unused-pvc-email").Parse(`<!doct
 `))
 
 // SendTestEmail sends the report template with sample claims to a single address.
-func SendTestEmail(ctx context.Context, smtp sender, to string) error {
+func SendTestEmail(ctx context.Context, smtp Sender, to string) error {
 	message := noticeMessage("example-cluster", "example", []string{to}, []claim{
 		{Namespace: "example-prod", Name: "old-cache"},
 		{Namespace: "example-staging", Name: "data-postgres-0", ScaledBy: []string{"StatefulSet/postgres"}},

@@ -2,10 +2,8 @@ package unusedpvc
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 
@@ -22,12 +20,12 @@ type selectiveSender struct{}
 
 func (selectiveSender) Send(_ context.Context, msg mail.Message) ([]string, error) {
 	if msg.To[0] == "failed@example.com" {
-		return nil, errors.New("SMTP refused the email")
+		return []string{"failed@example.com"}, nil // SMTP accepted the CC copy only.
 	}
 	return nil, nil
 }
 
-func TestRunLabelsOnlyNotifiedClaims(t *testing.T) {
+func TestRunLabelsIndependentlyOfEmail(t *testing.T) {
 	caller := fakeCaller{
 		"teh1": {
 			"unused_pvc_audit": `{"items":[
@@ -42,28 +40,30 @@ func TestRunLabelsOnlyNotifiedClaims(t *testing.T) {
 		},
 		"teh2": {"unused_pvc_audit": `{"items":[]}`},
 	}
-	payloads := make(map[string][]notifiedClaim)
+	calls := make(map[string]int)
 	labeler := &Labeler{clients: make(map[string]labelToolClient)}
 	for _, cluster := range []string{"teh1", "teh2"} {
 		labeler.clients[cluster] = labelCall(func(tool string, args map[string]any) (string, error) {
-			claims, ok := args["claims"].([]notifiedClaim)
-			if tool != "sync_unused_pvc_labels" || !ok || claims == nil {
+			if tool != "sync_unused_pvc_labels" || len(args) != 0 {
 				t.Fatalf("unexpected tool call %s: %+v", tool, args)
 			}
-			payloads[cluster] = claims
-			return `{"labeled":0,"cleared":0,"skipped":0,"failed":0}`, nil
+			calls[cluster]++
+			return `{"labeled":0,"cleared":0,"failed":0}`, nil
 		})
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	err := Run(t.Context(), caller, []string{"teh1", "teh2"}, selectiveSender{}, labeler, 0, log)
-	if err == nil || !strings.Contains(err.Error(), "SMTP refused") {
+	clusters := []string{"teh1", "teh2"}
+	err := Run(t.Context(), caller, clusters, []string{"ops@example.com"}, selectiveSender{}, labeler, 0, log)
+	if err == nil || !strings.Contains(err.Error(), "1 recipients rejected") {
 		t.Fatalf("expected failed delivery to be reported, got %v", err)
 	}
-	want := []notifiedClaim{{UID: "uid-notified", Team: "notified"}}
-	if !slices.Equal(payloads["teh1"], want) {
-		t.Fatalf("claims sent for teh1 = %+v, want %+v", payloads["teh1"], want)
+	if calls["teh1"] != 1 || calls["teh2"] != 1 {
+		t.Fatalf("expected label sync on both clusters, got %v", calls)
 	}
-	if empty, seen := payloads["teh2"]; !seen || len(empty) != 0 {
-		t.Fatalf("the empty cluster must still run label cleanup: %+v", payloads)
+	if err := Run(t.Context(), nil, clusters, nil, nil, labeler, 0, log); err != nil {
+		t.Fatal(err)
+	}
+	if calls["teh1"] != 2 || calls["teh2"] != 2 {
+		t.Fatalf("expected label sync with no mailer, got %v", calls)
 	}
 }

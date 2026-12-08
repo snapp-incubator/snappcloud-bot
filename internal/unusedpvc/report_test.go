@@ -57,7 +57,8 @@ func TestRunUsesOnlyThatClustersTeamAdmins(t *testing.T) {
 	}
 	sender := &recordingSender{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	err := Run(t.Context(), caller, []string{"teh1", "inaccessible", "teh2", "empty"}, sender, nil, 0, log)
+	cc := []string{"storage@example.com", "ops@example.com"}
+	err := Run(t.Context(), caller, []string{"teh1", "inaccessible", "teh2", "empty"}, cc, sender, nil, 0, log)
 	if err == nil {
 		t.Fatal("expected a warning for each unroutable cluster or finding")
 	}
@@ -73,6 +74,11 @@ func TestRunUsesOnlyThatClustersTeamAdmins(t *testing.T) {
 	if !slices.Equal(first.To, []string{"admin-a@example.com"}) ||
 		!slices.Equal(second.To, []string{"admin-b@example.com"}) {
 		t.Fatalf("unexpected PVC recipients: %v, %v", first.To, second.To)
+	}
+	for _, msg := range sender.messages {
+		if !slices.Equal(msg.Cc, cc) {
+			t.Fatalf("CC = %v, want %v", msg.Cc, cc)
+		}
 	}
 	if first.Subject != "[teh1] Unused PVC report for pay" {
 		t.Errorf("unexpected subject: %q", first.Subject)

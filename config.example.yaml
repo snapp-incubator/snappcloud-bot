@@ -86,7 +86,9 @@ unusedPVCs:
   # clusters: [okd4-teh-1, okd4-teh-2]  # omit to scan every agent cluster
   timeout: 1h
   sendInterval: 15s
+  cc: []  # addresses copied on every unused PVC team notice
   # Set the OpenShift MCP HTTPS storage endpoint for each cluster to label.
+  # For labeling alone, leave mail.host empty and disable bestPractice.
   # labelEndpoints:
   #   okd4-teh-1: https://openshift-mcp.example.com/storage/mcp
   # labelTokenEnv: UNUSED_PVC_LABEL_TOKEN

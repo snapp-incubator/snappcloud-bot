@@ -19,12 +19,11 @@ const toolAudit = "unused_pvc_audit"
 type claim struct {
 	Namespace string   `json:"namespace"`
 	Name      string   `json:"name"`
-	UID       string   `json:"uid"`
 	Team      string   `json:"team"`
 	ScaledBy  []string `json:"scaledBy"`
 }
 
-type sender interface {
+type Sender interface {
 	Send(context.Context, mail.Message) ([]string, error)
 }
 
@@ -32,16 +31,35 @@ type notice struct {
 	cluster string
 	team    string
 	message mail.Message
-	claims  []claim
 }
 
-// Run scans the configured clusters and sends one message per team per
-// cluster, using the Team CR from the same cluster as the findings.
-func Run(ctx context.Context, caller bestpractice.Caller, clusters []string, smtp sender, labels *Labeler, pace time.Duration, log *slog.Logger) error {
+// Run syncs labels and sends one report per team per cluster where SMTP is enabled.
+func Run(ctx context.Context, caller bestpractice.Caller, clusters, cc []string, smtp Sender, labels *Labeler, pace time.Duration, log *slog.Logger) error {
 	var (
 		notices []notice
 		issues  []error
 	)
+	for _, cluster := range clusters {
+		if !labels.enabled(cluster) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(issues, err)...)
+		}
+		result, err := labels.sync(ctx, cluster)
+		if err != nil {
+			issues = append(issues, fmt.Errorf("%s: sync PVC candidate labels: %w", cluster, err))
+			continue
+		}
+		log.Info("unused PVC label update", "cluster", cluster, "labeled", result.Labeled, "cleared", result.Cleared,
+			"failed", result.Failed)
+		if result.Failed > 0 {
+			issues = append(issues, fmt.Errorf("%s: %d PVC label updates failed", cluster, result.Failed))
+		}
+	}
+	if smtp == nil {
+		return errors.Join(issues...)
+	}
 	for _, cluster := range clusters {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(issues, err)...)
@@ -53,7 +71,6 @@ func Run(ctx context.Context, caller bestpractice.Caller, clusters []string, smt
 		notices = append(notices, mailings...)
 	}
 
-	notified := make(map[string][]notifiedClaim)
 	for i, n := range notices {
 		if i > 0 && pace > 0 {
 			timer := time.NewTimer(pace)
@@ -67,6 +84,7 @@ func Run(ctx context.Context, caller bestpractice.Caller, clusters []string, smt
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(issues, err)...)
 		}
+		n.message.Cc = cc
 		rejected, err := smtp.Send(ctx, n.message)
 		switch {
 		case err != nil:
@@ -75,34 +93,6 @@ func Run(ctx context.Context, caller bestpractice.Caller, clusters []string, smt
 			issues = append(issues, fmt.Errorf("%s/%s: PVC notice only partially delivered (%d recipients rejected)", n.cluster, n.team, len(rejected)))
 		default:
 			log.Info("unused PVC notice sent", "cluster", n.cluster, "team", n.team, "recipients", len(n.message.To))
-		}
-		// SMTP accepted the message for at least one team admin.
-		if err == nil && labels.enabled(n.cluster) {
-			for _, pvc := range n.claims {
-				if pvc.UID == "" {
-					issues = append(issues, fmt.Errorf("%s/%s/%s: audit returned no PVC UID for labeling", n.cluster, pvc.Namespace, pvc.Name))
-					continue
-				}
-				notified[n.cluster] = append(notified[n.cluster], notifiedClaim{UID: pvc.UID, Team: n.team})
-			}
-		}
-	}
-	for _, cluster := range clusters {
-		if !labels.enabled(cluster) {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(issues, err)...)
-		}
-		result, err := labels.sync(ctx, cluster, notified[cluster])
-		if err != nil {
-			issues = append(issues, fmt.Errorf("%s: sync PVC candidate labels: %w", cluster, err))
-			continue
-		}
-		log.Info("unused PVC label update", "cluster", cluster, "labeled", result.Labeled, "cleared", result.Cleared,
-			"skipped", result.Skipped, "failed", result.Failed)
-		if result.Failed > 0 {
-			issues = append(issues, fmt.Errorf("%s: %d PVC label updates failed", cluster, result.Failed))
 		}
 	}
 	return errors.Join(issues...)
@@ -174,7 +164,7 @@ func collect(ctx context.Context, caller bestpractice.Caller, cluster string) ([
 			continue
 		}
 		claims := byTeam[team]
-		notices = append(notices, notice{cluster: cluster, team: team, message: noticeMessage(cluster, team, to, claims), claims: claims})
+		notices = append(notices, notice{cluster: cluster, team: team, message: noticeMessage(cluster, team, to, claims)})
 	}
 	return notices, errors.Join(issues...)
 }

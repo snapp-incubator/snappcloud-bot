@@ -10,19 +10,13 @@ import (
 	"github.com/snapp-incubator/snappcloud-bot/internal/mcp"
 )
 
-type notifiedClaim struct {
-	UID  string `json:"uid"`
-	Team string `json:"team"`
-}
-
 type labelResult struct {
 	Labeled int `json:"labeled"`
 	Cleared int `json:"cleared"`
-	Skipped int `json:"skipped"`
 	Failed  int `json:"failed"`
 }
 
-// Labeler sends the notified claim UIDs to configured OpenShift storage endpoints.
+// Labeler calls the labeling tool on configured OpenShift storage endpoints.
 type Labeler struct {
 	clients map[string]labelToolClient
 }
@@ -53,12 +47,9 @@ func (l *Labeler) enabled(cluster string) bool {
 	return l != nil && l.clients[cluster] != nil
 }
 
-func (l *Labeler) sync(ctx context.Context, cluster string, claims []notifiedClaim) (labelResult, error) {
+func (l *Labeler) sync(ctx context.Context, cluster string) (labelResult, error) {
 	var result labelResult
-	if claims == nil {
-		claims = []notifiedClaim{}
-	}
-	raw, err := l.clients[cluster].CallTool(ctx, labelTool, map[string]any{"claims": claims})
+	raw, err := l.clients[cluster].CallTool(ctx, labelTool, map[string]any{})
 	if err != nil {
 		return result, err
 	}

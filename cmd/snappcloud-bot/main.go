@@ -713,6 +713,6 @@ func newUnusedPVCRunner(c config.UnusedPVCs, b *brain.Brain, mailer *mail.Sender
 		return nil, fmt.Errorf("unusedPVCs.path: %w", err)
 	}
 	return schedule.NewSlotRunner(store, slots, func(ctx context.Context) error {
-		return unusedpvc.Run(ctx, b, clusters, mailer, labels, pace, log)
+		return unusedpvc.Run(ctx, b, clusters, c.Cc, mailer, labels, pace, log)
 	}, schedule.SlotRunnerOptions{Name: "unused PVC report", Timeout: timeout}, log), nil
 }
