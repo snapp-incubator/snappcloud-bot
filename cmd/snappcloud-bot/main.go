@@ -312,7 +312,7 @@ func run(configPath, addr string, log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		svc.SetPardis(&bot.Pardis{Links: links, Verify: verify, Answer: func(ctx context.Context, token, user, question, history, reqID string) (string, error) {
+		svc.SetPardis(&bot.Pardis{Links: links, Verify: verify, TrustDirectoryEmail: o.TrustDirectoryEmail, Answer: func(ctx context.Context, token, user, question, history, reqID string) (string, error) {
 			return theBrain.AnswerPardis(ctx, transport, o.Resource, token, user, question, history, reqID)
 		}})
 		mux := http.NewServeMux()

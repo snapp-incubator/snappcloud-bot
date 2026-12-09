@@ -11,9 +11,10 @@ import (
 )
 
 type Pardis struct {
-	Links  *botoauth.Links
-	Verify func(ctx context.Context, token, email string) error
-	Answer func(ctx context.Context, token, user, query, history, reqID string) (string, error)
+	Links               *botoauth.Links
+	Verify              func(ctx context.Context, token, email string) error
+	Answer              func(ctx context.Context, token, user, query, history, reqID string) (string, error)
+	TrustDirectoryEmail bool
 }
 
 func (s *Service) SetPardis(p *Pardis) { s.pardis = p }
@@ -22,8 +23,8 @@ func (s *Service) pardisDM(ctx context.Context, p mattermost.Post, user mattermo
 		s.replyTo(ctx, p, "Send me a direct message to query Pardis with your own account.")
 		return nil
 	}
-	if !user.EmailVerified || user.ID != p.UserID || user.Email == "" {
-		s.replyTo(ctx, p, "Verify your Mattermost work email before linking Pardis.")
+	if user.ID != p.UserID || user.Email == "" || !user.EmailVerified && !s.pardis.TrustDirectoryEmail {
+		s.replyTo(ctx, p, "Set and verify your Mattermost work email before linking Pardis.")
 		return nil
 	}
 	service := s.pardis
