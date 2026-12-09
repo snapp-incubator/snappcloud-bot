@@ -80,8 +80,13 @@ from proxy logs.
 
 In a one-to-one bot DM send `connect pardis`, follow the link within five
 minutes, then ask a cloud question. Login uses one-time state and verifies the
-Pardis identity against the user's verified Mattermost email. Both services
-must report the same directory-managed email. A pending sign-in is cancelled
+Pardis identity against the user's Mattermost email. Both services must report
+the same directory-managed email. By default Mattermost must also report
+`email_verified: true`. Some directory-backed Mattermost installations omit
+that field entirely; only for those installations set
+`pardisOAuth.trustDirectoryEmail: true` to accept the configured nonempty
+directory email. MCP identity matching is still enforced on every question.
+A pending sign-in is cancelled
 by a restart, a new sign-in, or a disconnect command. The bot stores grants
 encrypted per Mattermost account and saves rotated refresh grants under a
 per-account lock. Users who previously linked through a static OAuth client

@@ -117,7 +117,7 @@ func TestPardisMattermostSession(t *testing.T) {
 	}
 
 	send("O", "connect pardis", "Send me a direct message")
-	send("D", "connect pardis", "Verify your Mattermost work email")
+	send("D", "connect pardis", "Set and verify your Mattermost work email")
 	mm.verified = true
 	send("D", "list apps", "to link your account")
 	connect()
@@ -141,4 +141,13 @@ func TestPardisMattermostSession(t *testing.T) {
 	connect()
 	send("D", "disconnect pardis", "Pardis disconnected")
 	send("D", "list apps", "to link your account")
+
+	// Directory-backed Mattermost may omit email_verified. The directory email
+	// remains required and MCP must return that same identity on every call.
+	svc.pardis.TrustDirectoryEmail = true
+	connect()
+	send("D", "disconnect pardis", "Pardis disconnected")
+	svc.pardis.TrustDirectoryEmail = false
+	mm.verified = false
+	send("D", "connect pardis", "Set and verify your Mattermost work email")
 }

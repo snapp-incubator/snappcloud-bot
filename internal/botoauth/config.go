@@ -25,10 +25,11 @@ type Incoming struct {
 	Scope                    string            `yaml:"scope"`
 }
 type Outgoing struct {
-	Resource    string `yaml:"resource"`
-	CallbackURL string `yaml:"callbackURL"`
-	StoreDir    string `yaml:"storeDir"`
-	CAFile      string `yaml:"caFile"`
+	Resource            string `yaml:"resource"`
+	CallbackURL         string `yaml:"callbackURL"`
+	StoreDir            string `yaml:"storeDir"`
+	CAFile              string `yaml:"caFile"`
+	TrustDirectoryEmail bool   `yaml:"trustDirectoryEmail"`
 }
 
 // Transport is shared by Pardis OAuth and MCP requests. The configured private
