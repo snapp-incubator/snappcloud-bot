@@ -97,7 +97,14 @@ func ReportEmail(m Mailing, docs map[string]string, disabled []string, canReply 
 		lead += fmt.Sprintf(" It also lists the %d finding%s these teams asked to ignore, with who asked and why: "+
 			"please check that they still hold.", n, plural(n))
 	}
-	body := emailBody{Lead: lead, Hint: ignoreHint(m.Findings), Rows: rows, Checks: Checks(disabled), Footer: footer}
+	body := emailBody{
+		Lead:    lead,
+		Hint:    ignoreHint(m.Findings),
+		Warning: singleInstanceNotice(m.Findings),
+		Rows:    rows,
+		Checks:  Checks(disabled),
+		Footer:  footer,
+	}
 	return Email{
 		Subject:  subject,
 		Text:     emailText(day, body),
@@ -127,6 +134,74 @@ func ignoreHint(fs []Finding) string {
 	return strings.TrimSpace(hint)
 }
 
+type warningColor uint8
+
+const (
+	warnDefault warningColor = iota
+	warnRed
+	warnGreen
+)
+
+type warningSegment struct {
+	Text  string
+	Color warningColor
+}
+
+var warningColorHex = map[warningColor]string{
+	warnRed:   "#d1242f",
+	warnGreen: "#1a7f37",
+}
+
+// singleInstanceWarning keeps at most 5 words highlighted in red and 3–5 words
+// highlighted in green so the emphasis stays scannable in both the email and PDF.
+var singleInstanceWarning = []warningSegment{
+	{Text: "Warning: Single-instance workloads (such as standalone Redis or RabbitMQ) are "},
+	{Text: "not resilient", Color: warnRed},
+	{Text: " and may go down during cluster upgrades or node drains, causing "},
+	{Text: "downtime", Color: warnRed},
+	{Text: ". In such cases, any business impact (e.g., ride loss) is "},
+	{Text: "your responsibility", Color: warnRed},
+	{Text: ", not SnappCloud's. We kindly suggest making these workloads highly available (HA), or, if brief interruptions do not cause service downtime, marking them as ignored by messaging the SnappCloud bot as described. If you need any guidance or support on this matter, the SnappCloud team is "},
+	{Text: "always ready to help", Color: warnGreen},
+	{Text: "."},
+}
+
+func hasSingleInstance(fs []Finding) bool {
+	for _, f := range fs {
+		if SingleInstance(f.Rule) {
+			return true
+		}
+	}
+	return false
+}
+
+func singleInstanceNotice(fs []Finding) []warningSegment {
+	if !hasSingleInstance(fs) {
+		return nil
+	}
+	return singleInstanceWarning
+}
+
+func warningText(segs []warningSegment) string {
+	var b strings.Builder
+	for _, s := range segs {
+		b.WriteString(s.Text)
+	}
+	return b.String()
+}
+
+func warningHTML(segs []warningSegment) template.HTML {
+	var b strings.Builder
+	for _, s := range segs {
+		p := html.EscapeString(s.Text)
+		if hex, ok := warningColorHex[s.Color]; ok {
+			p = `<span style="color:` + hex + `">` + p + `</span>`
+		}
+		b.WriteString(p)
+	}
+	return template.HTML(b.String()) //nolint:gosec // every piece is escaped above
+}
+
 // emailFooter says where to ask.
 func emailFooter(canReply bool) string {
 	if canReply {
@@ -138,6 +213,7 @@ func emailFooter(canReply bool) string {
 // emailBody is what the text and HTML parts both say.
 type emailBody struct {
 	Lead, Hint string
+	Warning    []warningSegment
 	Rows       []TeamCount
 	Checks     []string
 	Footer     string
@@ -148,6 +224,9 @@ func emailText(day time.Time, e emailBody) string {
 	fmt.Fprintf(&b, "SnappCloud best-practice check, %s\n\n%s\n%s\n\n", day.Format("2 Jan 2006"), emailIntro, e.Lead)
 	if e.Hint != "" {
 		b.WriteString("Note: " + e.Hint + "\n\n")
+	}
+	if len(e.Warning) > 0 {
+		b.WriteString(warningText(e.Warning) + "\n\n")
 	}
 	w := len("Team")
 	for _, r := range e.Rows {
@@ -190,12 +269,14 @@ func FindingsText(fs []Finding, docs map[string]string) string {
 // Team names come from cluster objects, so the HTML is built by html/template.
 var emailTmpl = template.Must(template.New("email").Funcs(template.FuncMap{
 	"code": codeSpans,
+	"warn": warningHTML,
 }).Parse(`<!doctype html>
 <html><body style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2328;max-width:720px">
 <h2 style="font-size:18px;margin:0 0 4px">SnappCloud best-practice check</h2>
 <p style="margin:0 0 4px;color:#59636e">{{.Day}}</p>
 <p style="margin:12px 0">{{.Intro}}<br>{{.Lead}}</p>
 {{if .Hint}}<p style="margin:12px 0 16px;padding:8px 12px;background:#fff8c5;border:1px solid #d4a72c;border-radius:6px">{{code .Hint}}</p>
+{{end}}{{if .Warning}}<p style="margin:12px 0 16px;padding:8px 12px;background:#ffebe9;border:1px solid #ff8182;border-radius:6px;font-weight:700">{{warn .Warning}}</p>
 {{end}}<table style="border-collapse:collapse;font-size:14px">
 <tr><th style="text-align:left;padding:4px 16px 4px 0;border-bottom:1px solid #d1d9e0">Team</th><th style="text-align:right;padding:4px 0 4px 16px;border-bottom:1px solid #d1d9e0">High</th><th style="text-align:right;padding:4px 0 4px 16px;border-bottom:1px solid #d1d9e0">Medium</th></tr>
 {{range .Rows}}<tr><td style="padding:4px 16px 4px 0"><code>{{.Team}}</code></td><td style="text-align:right;padding:4px 0 4px 16px;{{if .High}}color:#d1242f;font-weight:600{{end}}">{{.High}}</td><td style="text-align:right;padding:4px 0 4px 16px">{{.Medium}}</td></tr>

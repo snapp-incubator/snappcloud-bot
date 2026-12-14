@@ -25,7 +25,14 @@ var (
 	pdfMuted  = rgb{89, 99, 110}
 	pdfRule   = rgb{209, 217, 224}
 	pdfLink   = rgb{9, 105, 218}
+	pdfGreen  = rgb{26, 127, 55}
 	pdfSevere = map[Severity]rgb{High: {209, 36, 47}, Medium: {188, 76, 0}}
+
+	pdfWarnColors = map[warningColor]rgb{
+		warnDefault: pdfInk,
+		warnRed:     pdfSevere[High],
+		warnGreen:   pdfGreen,
+	}
 )
 
 // pdfDoc wraps fpdf with the report's text style. The core fonts cover
@@ -93,6 +100,10 @@ func reportPDF(m Mailing, docs map[string]string, footer string, day time.Time) 
 	}
 	f.MultiCell(0, 5, d.tr(summary), "", "", false)
 	f.Ln(4)
+	if hasSingleInstance(m.Findings) {
+		d.singleInstanceWarning()
+		f.Ln(4)
+	}
 
 	// The summary table.
 	cols := []float64{body - 50, 25, 25}
@@ -159,6 +170,34 @@ func reportPDF(m Mailing, docs map[string]string, footer string, day time.Time) 
 		return nil, fmt.Errorf("render report PDF: %w", err)
 	}
 	return b.Bytes(), nil
+}
+
+// singleInstanceWarning writes a bold notice for single-instance findings
+// with key words highlighted in red, matching the email warning.
+func (d pdfDoc) singleInstanceWarning() {
+	const bar, indent = 1.2, 4.0
+	y0 := d.GetY()
+	d.SetLeftMargin(pdfMargin + indent)
+	d.SetX(pdfMargin + indent)
+	defer func() {
+		d.SetLeftMargin(pdfMargin)
+		d.SetX(pdfMargin)
+		d.color(pdfInk)
+	}()
+
+	d.SetFont(pdfFont, "B", 10)
+	for _, s := range singleInstanceWarning {
+		c, ok := pdfWarnColors[s.Color]
+		if !ok {
+			c = pdfInk
+		}
+		d.color(c)
+		d.Write(5, d.tr(s.Text))
+	}
+	d.Ln(5)
+	c := pdfSevere[High]
+	d.SetFillColor(c.r, c.g, c.b)
+	d.Rect(pdfMargin, y0, bar, d.GetY()-y0, "F")
 }
 
 // ignoreStatement tells how to exclude a finding, or that it cannot be. The

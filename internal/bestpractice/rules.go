@@ -49,6 +49,12 @@ func DrainBlocker(rule string) bool {
 	return false
 }
 
+// SingleInstance reports whether a rule flags a single-instance workload that
+// goes down during node drains or cluster upgrades.
+func SingleInstance(rule string) bool {
+	return rule == RuleRabbitSingle || rule == RuleRedisSingle
+}
+
 // Severity orders findings within a message.
 type Severity string
 

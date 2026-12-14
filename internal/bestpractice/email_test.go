@@ -177,3 +177,74 @@ func TestReportEmailExplainsTheRulesChecked(t *testing.T) {
 		t.Errorf("pdb-overlap not explained:\n%s\n%s", e.Text, e.HTML)
 	}
 }
+
+func TestSingleInstanceWarningInEmailAndPDF(t *testing.T) {
+	redWords, greenWords := 0, 0
+	for _, s := range singleInstanceWarning {
+		switch s.Color {
+		case warnRed:
+			redWords += len(strings.Fields(s.Text))
+		case warnGreen:
+			greenWords += len(strings.Fields(s.Text))
+		}
+	}
+	if redWords == 0 || redWords > 5 {
+		t.Fatalf("red word count = %d, want 1..5", redWords)
+	}
+	if greenWords < 3 || greenWords > 5 {
+		t.Fatalf("green word count = %d, want 3..5", greenWords)
+	}
+
+	for _, rule := range []string{RuleRedisSingle, RuleRabbitSingle} {
+		m := Mailing{Teams: []string{"pay"}, Findings: []Finding{teamFinding("pay", rule, High)}}
+		e, err := ReportEmail(m, nil, nil, false, day, time.UTC)
+		if err != nil {
+			t.Fatalf("%s: %v", rule, err)
+		}
+		if w, tbl := strings.Index(e.Text, "Warning: Single-instance workloads"), strings.Index(e.Text, "Team "); w < 0 || w > tbl {
+			t.Errorf("%s text missing warning above table:\n%s", rule, e.Text)
+		}
+		if !strings.Contains(e.HTML, `font-weight:700`) ||
+			!strings.Contains(e.HTML, `<span style="color:#d1242f">not resilient</span>`) ||
+			!strings.Contains(e.HTML, `<span style="color:#d1242f">downtime</span>`) ||
+			!strings.Contains(e.HTML, `<span style="color:#d1242f">your responsibility</span>`) ||
+			!strings.Contains(e.HTML, `<span style="color:#1a7f37">always ready to help</span>`) {
+			t.Errorf("%s HTML missing bold/red/green warning:\n%s", rule, e.HTML)
+		}
+		if w, tbl := strings.Index(e.HTML, "Warning: Single-instance workloads"), strings.Index(e.HTML, "<table"); w < 0 || w > tbl {
+			t.Errorf("%s HTML warning not above table:\n%s", rule, e.HTML)
+		}
+		for _, want := range []string{
+			"/BaseFont /Helvetica-Bold",
+			"(Warning: Single-instance workloads",
+			"0.820 0.141 0.184 rg BT",
+			"(not resilient)",
+			"(downtime)",
+			"(your responsibility)",
+			"business",
+			"impact",
+			"ride loss",
+			"We kindly suggest",
+			"0.102 0.498 0.216 rg BT",
+			"always ready to help",
+		} {
+			if !bytes.Contains(e.PDF, []byte(want)) {
+				t.Errorf("%s PDF missing %q", rule, want)
+			}
+		}
+	}
+
+	// Non-single-instance mailings must not include the single-instance warning.
+	for _, rule := range []string{RuleMinAvailableAll, RuleQuorumNoPDB} {
+		m := Mailing{Teams: []string{"pay"}, Findings: []Finding{teamFinding("pay", rule, High)}}
+		e, err := ReportEmail(m, nil, nil, false, day, time.UTC)
+		if err != nil {
+			t.Fatalf("%s: %v", rule, err)
+		}
+		if strings.Contains(e.Text, "Single-instance workloads") ||
+			strings.Contains(e.HTML, "Single-instance workloads") ||
+			bytes.Contains(e.PDF, []byte("Single-instance workloads")) {
+			t.Errorf("%s must not include single-instance warning", rule)
+		}
+	}
+}
