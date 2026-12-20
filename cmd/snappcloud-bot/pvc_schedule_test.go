@@ -11,6 +11,7 @@ import (
 	"github.com/snapp-incubator/snappcloud-bot/internal/brain"
 	"github.com/snapp-incubator/snappcloud-bot/internal/config"
 	"github.com/snapp-incubator/snappcloud-bot/internal/mail"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 func TestUnusedPVCRunnerWithFixedSchedules(t *testing.T) {
@@ -74,8 +75,11 @@ func TestPVCReportsValidatesRecipientsAndAdminChannel(t *testing.T) {
 		Enabled:  true,
 		Path:     filepath.Join(t.TempDir(), "unused-pvcs.json"),
 		Schedule: "every saturday at 06:00",
-		Recipients: config.ReportRecipients{
-			Groups: [][]string{{"pay"}, {"core", "pay"}},
+		Recipients: report.Routing{
+			Groups: []report.RecipientGroup{
+				{Teams: []string{"pay"}},
+				{Teams: []string{"core", "pay"}},
+			},
 		},
 	}, "", nil, b, nil, time.UTC, log); err == nil {
 		t.Fatal("expected duplicate team across groups to fail validation")
@@ -93,9 +97,13 @@ func TestPVCReportsValidatesRecipientsAndAdminChannel(t *testing.T) {
 		Enabled:  true,
 		Path:     filepath.Join(t.TempDir(), "unused-pvcs.json"),
 		Schedule: "every saturday at 06:00",
-		Cc:       []string{"legacy-cc@example.com"},
-		Recipients: config.ReportRecipients{
-			Groups: [][]string{{"box", "box-ai"}},
+		Recipients: report.Routing{
+			Groups: []report.RecipientGroup{
+				{
+					Teams:               []string{"box", "box-ai"},
+					AdditionalReceivers: []string{"extra@example.com"},
+				},
+			},
 			Others: []string{"others@example.com"},
 			Cc:     []string{"cto@example.com"},
 		},

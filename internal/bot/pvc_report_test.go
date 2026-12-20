@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/snapp-incubator/snappcloud-bot/internal/bestpractice"
 	"github.com/snapp-incubator/snappcloud-bot/internal/mattermost"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 	"github.com/snapp-incubator/snappcloud-bot/internal/unusedpvc"
 )
 
@@ -130,7 +130,7 @@ func TestPVCReportRequiresAdminOnAllClustersAndPostsPreviewBeforeApprove(t *test
 	}
 
 	r := f.latest(t)
-	if r.Status != bestpractice.StatusPending || r.RootID == "" {
+	if r.Status != report.StatusPending || r.RootID == "" {
 		t.Fatalf("unexpected report state: %+v", r)
 	}
 
@@ -155,7 +155,7 @@ func TestPVCReportRequiresAdminOnAllClustersAndPostsPreviewBeforeApprove(t *test
 	}
 
 	sent := f.latest(t)
-	if sent.Status != bestpractice.StatusSent || sent.Delivery == nil {
+	if sent.Status != report.StatusSent || sent.Delivery == nil {
 		t.Fatalf("unexpected delivery: %+v", sent.Delivery)
 	}
 	pay := f.mail.to("alice@snapp.cab")
@@ -202,7 +202,7 @@ func TestPVCReportExcludeRejectResendAndStatus(t *testing.T) {
 		t.Fatalf("resend reply = %q", got)
 	}
 	r := f.latest(t)
-	if !slices.Equal(r.Delivery.Sent, []string{bestpractice.OthersName, "pay"}) || len(r.Delivery.SendFailed) != 0 {
+	if !slices.Equal(r.Delivery.Sent, []string{report.OthersName, "pay"}) || len(r.Delivery.SendFailed) != 0 {
 		t.Fatalf("after resend delivery = %+v", r.Delivery)
 	}
 }

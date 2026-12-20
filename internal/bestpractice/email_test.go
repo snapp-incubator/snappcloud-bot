@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 func init() { pdfCompress = false }
@@ -18,8 +20,12 @@ func teamFinding(team, rule string, sev Severity) Finding {
 }
 
 func TestMailingsGroupTeamsAndSendTheRestToOthers(t *testing.T) {
-	rt := Routing{
-		Groups: [][]string{{"box", "box-ai"}, {"pay"}, {"quiet"}},
+	rt := report.Routing{
+		Groups: []report.RecipientGroup{
+			{Teams: []string{"box", "box-ai"}, AdditionalReceivers: []string{"B@snapp.cab", "extra@example.com"}},
+			{Teams: []string{"pay"}},
+			{Teams: []string{"quiet"}, AdditionalReceivers: []string{"quiet@example.com"}},
+		},
 		Others: []string{"tech-ems@snapp.cab"},
 		Cc:     []string{"cto@snapp.cab"},
 	}
@@ -33,13 +39,13 @@ func TestMailingsGroupTeamsAndSendTheRestToOthers(t *testing.T) {
 	admins := map[string][]string{
 		"box": {"a@snapp.cab", "b@snapp.cab"}, "box-ai": {"b@snapp.cab", "c@snapp.cab"}, "ride": {"r@snapp.cab"},
 	}
-	ms := rt.Mailings(fs, nil, admins)
+	ms := Mailings(rt, fs, nil, admins)
 	if len(ms) != 3 {
 		t.Fatalf("mailings = %+v", ms)
 	}
 	box, pay, others := ms[0], ms[1], ms[2]
 	if box.Name != "box, box-ai" || !slices.Equal(box.Teams, []string{"box", "box-ai"}) ||
-		!slices.Equal(box.To, []string{"a@snapp.cab", "b@snapp.cab", "c@snapp.cab"}) || len(box.Findings) != 2 {
+		!slices.Equal(box.To, []string{"a@snapp.cab", "b@snapp.cab", "c@snapp.cab", "extra@example.com"}) || len(box.Findings) != 2 {
 		t.Errorf("box = %+v", box)
 	}
 	// pay's Team CR names no admin: the cc receive it alone, and the preview says why.
@@ -47,28 +53,25 @@ func TestMailingsGroupTeamsAndSendTheRestToOthers(t *testing.T) {
 		t.Errorf("pay = %+v", pay)
 	}
 	// Teams in no group go to Others, whatever their own admins.
-	if others.Name != OthersName || !slices.Equal(others.Teams, []string{"food", "ride"}) ||
+	if others.Name != report.OthersName || !slices.Equal(others.Teams, []string{"food", "ride"}) ||
 		!slices.Equal(others.To, rt.Others) || !slices.Equal(others.Cc, rt.Cc) {
 		t.Errorf("others = %+v", others)
 	}
-	if m, ok := MailingOf(ms, "ride"); !ok || m.Name != OthersName {
+	if m, ok := MailingOf(ms, "ride"); !ok || m.Name != report.OthersName {
 		t.Errorf("MailingOf(ride) = %+v", m)
 	}
 }
 
-func TestRoutingValidate(t *testing.T) {
-	for _, rt := range []Routing{
-		{Groups: [][]string{{"a"}, {"b", "a"}}},
-		{Groups: [][]string{{}}},
-		{Others: []string{"not an address"}},
-		{Cc: []string{"x@snapp.cab\r\nBcc: y@evil.com"}},
-	} {
-		if rt.Validate() == nil {
-			t.Errorf("%+v accepted", rt)
-		}
+func TestRoutingAdditionalReceiversWithoutTeamAdmins(t *testing.T) {
+	rt := report.Routing{
+		Groups: []report.RecipientGroup{
+			{Teams: []string{"pay"}, AdditionalReceivers: []string{"lead@example.com"}},
+		},
 	}
-	if err := (Routing{Groups: [][]string{{"a", "b"}, {"c"}}, Cc: []string{"cto@snapp.cab"}}).Validate(); err != nil {
-		t.Error(err)
+	ms := Mailings(rt, []Finding{teamFinding("pay", RuleQuorumNoPDB, High)}, nil, nil)
+	if len(ms) != 1 || !slices.Equal(ms[0].To, []string{"lead@example.com"}) ||
+		!slices.Equal(ms[0].NoAdmins, []string{"pay"}) || !ms[0].Recipients() {
+		t.Fatalf("mailings = %+v", ms)
 	}
 }
 

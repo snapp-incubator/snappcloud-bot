@@ -36,6 +36,7 @@ import (
 	"github.com/snapp-incubator/snappcloud-bot/internal/mattermost"
 	"github.com/snapp-incubator/snappcloud-bot/internal/mcp"
 	"github.com/snapp-incubator/snappcloud-bot/internal/metrics"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 	"github.com/snapp-incubator/snappcloud-bot/internal/schedule"
 	"github.com/snapp-incubator/snappcloud-bot/internal/unusedpvc"
 	"github.com/snapp-incubator/snappcloud-bot/internal/version"
@@ -246,7 +247,7 @@ func run(configPath, addr string, log *slog.Logger) error {
 		if len(clusters) == 0 {
 			clusters = theBrain.ClusterNames()
 		}
-		routing := bestpractice.Routing{Groups: bp.Recipients.Groups, Others: bp.Recipients.Others, Cc: bp.Recipients.Cc}
+		routing := bp.Recipients
 		if err := routing.Validate(); err != nil {
 			return fmt.Errorf("bestPractice.recipients: %w", err)
 		}
@@ -675,7 +676,7 @@ type pvcReports struct {
 	catchUp      time.Duration
 	timeout      time.Duration
 	adminChannel string
-	routing      bestpractice.Routing
+	routing      report.Routing
 	opts         *bot.PVCReportOptions
 	syncLabels   func(context.Context) map[string]string
 	log          *slog.Logger
@@ -693,7 +694,7 @@ func (p *pvcReports) newRunner(svc *bot.Service) *schedule.SlotRunner {
 	return schedule.NewSlotRunner(p.store, p.slots, func(ctx context.Context) error {
 		if errs := p.syncLabels(ctx); len(errs) > 0 {
 			parts := make([]string, 0, len(errs))
-			for _, c := range bestpractice.SortedKeys(errs) {
+			for _, c := range report.SortedKeys(errs) {
 				parts = append(parts, fmt.Sprintf("%s: %s", c, errs[c]))
 			}
 			return errors.New(strings.Join(parts, "; "))
@@ -750,11 +751,7 @@ func newPVCReports(c config.UnusedPVCs, defaultAdminChannel string, mm *mattermo
 	if err != nil {
 		return nil, err
 	}
-	routing := bestpractice.Routing{
-		Groups: c.Recipients.Groups,
-		Others: c.Recipients.Others,
-		Cc:     mergeRecipients(c.Recipients.Cc, c.Cc),
-	}
+	routing := c.Recipients
 	if err := routing.Validate(); err != nil {
 		return nil, fmt.Errorf("unusedPVCs.recipients: %w", err)
 	}
@@ -822,14 +819,4 @@ func pvcReportClusters(configured, known []string) ([]string, error) {
 	slices.Sort(clusters)
 	clusters = slices.Compact(clusters)
 	return clusters, nil
-}
-
-func mergeRecipients(primary, legacy []string) []string {
-	out := slices.Clone(primary)
-	for _, addr := range legacy {
-		if !slices.Contains(out, addr) {
-			out = append(out, addr)
-		}
-	}
-	return out
 }

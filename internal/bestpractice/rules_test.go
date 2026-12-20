@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 func num(n int) *IntOrPercent { return &IntOrPercent{Value: n} }
@@ -34,7 +36,7 @@ func inv(env string, pdbs []PDB, instances []Instance) Inventory {
 			"app": {Team: "pay", Env: env, Labels: map[string]string{
 				"kubernetes.io/metadata.name": "app", "snappcloud.io/team": "pay", "tier": "platform"}},
 		}},
-		Teams: []Team{{Team: "pay", Admins: []string{"A@snapp.cab"}}},
+		Teams: []report.Team{{Team: "pay", Admins: []string{"A@snapp.cab"}}},
 	}}}
 }
 
@@ -373,7 +375,7 @@ func (f fakeCaller) CallSystemTool(_ context.Context, _, tool string, _ map[stri
 func TestCollectRefusesAuditWithoutLabels(t *testing.T) {
 	old := fakeCaller{
 		ToolAudit: `{"pdbs":[],"instances":[],"namespaces":{"app":{"team":"pay"}}}`,
-		ToolTeams: `{"teams":[]}`,
+		report.ToolTeams: `{"teams":[]}`,
 	}
 	got := Collect(context.Background(), old, []string{"teh-1"}, nil)
 	if len(got.Clusters) != 0 || !strings.Contains(got.Failed["teh-1"], "too old") {
@@ -381,7 +383,7 @@ func TestCollectRefusesAuditWithoutLabels(t *testing.T) {
 	}
 	current := fakeCaller{
 		ToolAudit: `{"pdbs":[],"instances":[],"namespaces":{"app":{"team":"pay","labels":{"kubernetes.io/metadata.name":"app"}}}}`,
-		ToolTeams: `{"teams":[{"team":"pay","admins":["a@snapp.cab"]}]}`,
+		report.ToolTeams: `{"teams":[{"team":"pay","admins":["a@snapp.cab"]}]}`,
 	}
 	got = Collect(context.Background(), current, []string{"teh-1"}, nil)
 	if len(got.Clusters) != 1 || got.Clusters[0].Audit.Namespaces["app"].Labels["kubernetes.io/metadata.name"] != "app" {
@@ -425,7 +427,7 @@ func TestDecodeAudit(t *testing.T) {
 	}
 
 	var teams struct {
-		Teams []Team `json:"teams"`
+		Teams []report.Team `json:"teams"`
 	}
 	if err := json.Unmarshal([]byte(`{"count":1,"teams":[{"team":"pay","admins":["a@snapp.cab"],
 		"projects":[{"name":"pay-prod","envLabel":"production"}]}]}`), &teams); err != nil || teams.Teams[0].Admins[0] != "a@snapp.cab" {
@@ -435,8 +437,8 @@ func TestDecodeAudit(t *testing.T) {
 
 func TestTeamAdminsMergesClusters(t *testing.T) {
 	got := Inventory{Clusters: []ClusterInventory{
-		{Cluster: "a", Teams: []Team{{Team: "pay", Admins: []string{"B@snapp.cab", "a@snapp.cab"}}}},
-		{Cluster: "b", Teams: []Team{{Team: "pay", Admins: []string{"a@snapp.cab", "c@snapp.cab"}}}},
+		{Cluster: "a", Teams: []report.Team{{Team: "pay", Admins: []string{"B@snapp.cab", "a@snapp.cab"}}}},
+		{Cluster: "b", Teams: []report.Team{{Team: "pay", Admins: []string{"a@snapp.cab", "c@snapp.cab"}}}},
 	}}.TeamAdmins()
 	if want := []string{"a@snapp.cab", "b@snapp.cab", "c@snapp.cab"}; !reflect.DeepEqual(got["pay"], want) {
 		t.Errorf("got %v, want %v", got["pay"], want)

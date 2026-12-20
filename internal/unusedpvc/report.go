@@ -11,7 +11,7 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/snapp-incubator/snappcloud-bot/internal/bestpractice"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 const toolAudit = "unused_pvc_audit"
@@ -66,9 +66,9 @@ func SyncLabels(ctx context.Context, labels *Labeler, clusters []string, log *sl
 
 // Collect audits unused PVCs and team admins across clusters.
 // A cluster that fails auditing or team lookup is recorded in Failed.
-func Collect(ctx context.Context, caller bestpractice.Caller, clusters []string) Inventory {
+func Collect(ctx context.Context, caller report.Caller, clusters []string) Inventory {
 	inv := Inventory{Failed: map[string]string{}}
-	var allTeams [][]bestpractice.Team
+	var allTeams [][]report.Team
 	for _, cluster := range clusters {
 		if err := ctx.Err(); err != nil {
 			inv.Failed[cluster] = err.Error()
@@ -103,7 +103,7 @@ func Collect(ctx context.Context, caller bestpractice.Caller, clusters []string)
 	sort.Strings(inv.Scanned)
 	sortClaims(inv.Claims)
 	sortClaims(inv.Unowned)
-	inv.Admins = bestpractice.MergeTeamAdmins(allTeams...)
+	inv.Admins = report.MergeTeamAdmins(allTeams...)
 	return inv
 }
 
@@ -117,8 +117,8 @@ func GroupByTeam(claims []Claim) map[string][]Claim {
 }
 
 // Mailings routes claims into grouped emails using rt, sorting each email's claims.
-func Mailings(rt bestpractice.Routing, claims []Claim, admins map[string][]string) []bestpractice.TeamGroup[Claim] {
-	groups := bestpractice.RouteByTeam(rt, GroupByTeam(claims), admins)
+func Mailings(rt report.Routing, claims []Claim, admins map[string][]string) []report.TeamGroup[Claim] {
+	groups := report.RouteByTeam(rt, GroupByTeam(claims), admins)
 	for i := range groups {
 		sortClaims(groups[i].Items)
 	}
@@ -126,13 +126,13 @@ func Mailings(rt bestpractice.Routing, claims []Claim, admins map[string][]strin
 }
 
 // MailingOf returns the routed mailing that carries a team's claims.
-func MailingOf(groups []bestpractice.TeamGroup[Claim], team string) (bestpractice.TeamGroup[Claim], bool) {
+func MailingOf(groups []report.TeamGroup[Claim], team string) (report.TeamGroup[Claim], bool) {
 	for _, g := range groups {
 		if slices.Contains(g.Teams, team) {
 			return g, true
 		}
 	}
-	return bestpractice.TeamGroup[Claim]{}, false
+	return report.TeamGroup[Claim]{}, false
 }
 
 func sortClaims(claims []Claim) {
@@ -146,7 +146,7 @@ func sortClaims(claims []Claim) {
 	})
 }
 
-func scanClaims(ctx context.Context, caller bestpractice.Caller, cluster string) ([]Claim, error) {
+func scanClaims(ctx context.Context, caller report.Caller, cluster string) ([]Claim, error) {
 	raw, err := caller.CallSystemTool(ctx, cluster, toolAudit, map[string]any{})
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", toolAudit, err)
@@ -168,16 +168,16 @@ func scanClaims(ctx context.Context, caller bestpractice.Caller, cluster string)
 	return report.Items, nil
 }
 
-func fetchTeams(ctx context.Context, caller bestpractice.Caller, cluster string) ([]bestpractice.Team, error) {
-	raw, err := caller.CallSystemTool(ctx, cluster, bestpractice.ToolTeams, map[string]any{})
+func fetchTeams(ctx context.Context, caller report.Caller, cluster string) ([]report.Team, error) {
+	raw, err := caller.CallSystemTool(ctx, cluster, report.ToolTeams, map[string]any{})
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", bestpractice.ToolTeams, err)
+		return nil, fmt.Errorf("%s: %w", report.ToolTeams, err)
 	}
 	var teams struct {
-		Teams []bestpractice.Team `json:"teams"`
+		Teams []report.Team `json:"teams"`
 	}
 	if err := json.Unmarshal([]byte(raw), &teams); err != nil {
-		return nil, fmt.Errorf("decode %s: %w", bestpractice.ToolTeams, err)
+		return nil, fmt.Errorf("decode %s: %w", report.ToolTeams, err)
 	}
 	return teams.Teams, nil
 }

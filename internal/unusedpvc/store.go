@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/snapp-incubator/snappcloud-bot/internal/bestpractice"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 // keepReports bounds the PVC report history kept on disk.
@@ -18,22 +18,22 @@ const keepReports = 6
 
 // Report is one unused PVC scan and its approval/delivery lifecycle.
 type Report struct {
-	ID           string                 `json:"id"`
-	Created      time.Time              `json:"created"`
-	Expires      time.Time              `json:"expires"`
-	Status       bestpractice.Status    `json:"status"`
-	Claims       []Claim                `json:"claims"`
-	Unowned      []Claim                `json:"unowned,omitempty"`
-	Admins       map[string][]string    `json:"admins"`
-	Scanned      []string               `json:"scanned"`
-	Failed       map[string]string      `json:"failed,omitempty"`
-	LabelErrors  map[string]string      `json:"labelErrors,omitempty"`
-	Excluded     []string               `json:"excluded,omitempty"`
-	RootID       string                 `json:"root,omitempty"`
-	DecidedBy    string                 `json:"decidedBy,omitempty"`
-	DecidedAt    time.Time              `json:"decidedAt,omitempty"`
-	SupersededBy string                 `json:"supersededBy,omitempty"`
-	Delivery     *bestpractice.Delivery `json:"delivery,omitempty"`
+	ID           string              `json:"id"`
+	Created      time.Time           `json:"created"`
+	Expires      time.Time           `json:"expires"`
+	Status       report.Status       `json:"status"`
+	Claims       []Claim             `json:"claims"`
+	Unowned      []Claim             `json:"unowned,omitempty"`
+	Admins       map[string][]string `json:"admins"`
+	Scanned      []string            `json:"scanned"`
+	Failed       map[string]string   `json:"failed,omitempty"`
+	LabelErrors  map[string]string   `json:"labelErrors,omitempty"`
+	Excluded     []string            `json:"excluded,omitempty"`
+	RootID       string              `json:"root,omitempty"`
+	DecidedBy    string              `json:"decidedBy,omitempty"`
+	DecidedAt    time.Time           `json:"decidedAt,omitempty"`
+	SupersededBy string              `json:"supersededBy,omitempty"`
+	Delivery     *report.Delivery    `json:"delivery,omitempty"`
 }
 
 // Teams returns the owning teams in this report, excluding excluded ones, sorted.
@@ -111,12 +111,12 @@ func (s *Store) Add(r *Report, now time.Time) (superseded []Report, err error) {
 	r.ID = id
 	r.Created = now
 	r.Expires = now.Add(s.expireAfter)
-	r.Status = bestpractice.StatusPending
+	r.Status = report.StatusPending
 
 	for _, old := range s.st.Reports {
 		s.expire(old, now)
-		if old.Status == bestpractice.StatusPending {
-			old.Status = bestpractice.StatusExpired
+		if old.Status == report.StatusPending {
+			old.Status = report.StatusExpired
 			old.SupersededBy = r.ID
 			superseded = append(superseded, *old)
 		}
@@ -129,8 +129,8 @@ func (s *Store) Add(r *Report, now time.Time) (superseded []Report, err error) {
 }
 
 func (s *Store) expire(r *Report, now time.Time) {
-	if r.Status == bestpractice.StatusPending && now.After(r.Expires) {
-		r.Status = bestpractice.StatusExpired
+	if r.Status == report.StatusPending && now.After(r.Expires) {
+		r.Status = report.StatusExpired
 	}
 }
 
@@ -144,7 +144,7 @@ func (s *Store) Get(id string, now time.Time) (Report, error) {
 			return *r, nil
 		}
 	}
-	return Report{}, bestpractice.ErrNotFound
+	return Report{}, report.ErrNotFound
 }
 
 // Latest returns the newest report.
@@ -175,7 +175,7 @@ func (s *Store) Update(id string, now time.Time, fn func(*Report) error) (Report
 		*r = cp
 		return cp, s.flush()
 	}
-	return Report{}, bestpractice.ErrNotFound
+	return Report{}, report.ErrNotFound
 }
 
 // LastSlot returns the timer slot that last fired or was skipped.
@@ -217,7 +217,7 @@ func (s *Store) flush() error {
 }
 
 func (s *Store) newID() (string, error) {
-	suffix, err := bestpractice.NewReportID(4, func(candidate string) bool {
+	suffix, err := report.NewReportID(4, func(candidate string) bool {
 		id := "pvc-" + candidate
 		for _, r := range s.st.Reports {
 			if r.ID == id {

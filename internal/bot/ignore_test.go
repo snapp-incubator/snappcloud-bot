@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/snapp-incubator/snappcloud-bot/internal/bestpractice"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 const (
@@ -27,7 +28,7 @@ func ignoreFixture(t *testing.T) *reportFixture {
 				Replicas: 1, Source: "operator"}},
 			Namespaces: map[string]bestpractice.NSOwner{"pay-prod": {Team: "pay"}},
 		},
-		Teams: []bestpractice.Team{{Team: "pay", Admins: []string{"alice@snapp.cab"}}},
+		Teams: []report.Team{{Team: "pay", Admins: []string{"alice@snapp.cab"}}},
 	}}}
 	if err := f.svc.BuildReport(context.Background()); err != nil {
 		t.Fatal(err)

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/snapp-incubator/snappcloud-bot/internal/bestpractice"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 type fakeCaller map[string]map[string]string
@@ -69,8 +69,12 @@ func TestCollectMergesAdminsAndIsolatesFailedClusters(t *testing.T) {
 		t.Fatalf("pay admins = %v", inv.Admins["pay"])
 	}
 
-	routing := bestpractice.Routing{
-		Groups: [][]string{{"box", "box-ai"}, {"pay"}, {"quiet"}},
+	routing := report.Routing{
+		Groups: []report.RecipientGroup{
+			{Teams: []string{"box", "box-ai"}, AdditionalReceivers: []string{"extra@example.com"}},
+			{Teams: []string{"pay"}},
+			{Teams: []string{"quiet"}},
+		},
 		Others: []string{"tech-ems@example.com"},
 		Cc:     []string{"storage@example.com"},
 	}
@@ -79,7 +83,7 @@ func TestCollectMergesAdminsAndIsolatesFailedClusters(t *testing.T) {
 		t.Fatalf("mailings = %+v", ms)
 	}
 	box, pay := ms[0], ms[1]
-	if !slices.Equal(box.To, []string{"a@example.com", "b@example.com", "c@example.com"}) ||
+	if !slices.Equal(box.To, []string{"a@example.com", "b@example.com", "c@example.com", "extra@example.com"}) ||
 		!slices.Equal(pay.To, []string{"admin-a@example.com", "admin-b@example.com"}) {
 		t.Fatalf("unexpected To: box=%v pay=%v", box.To, pay.To)
 	}
@@ -142,11 +146,11 @@ func TestStorePersistsReportsAndLegacySlotFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotFirst, err := reloaded.Get(first.ID, now.Add(2*time.Minute))
-	if err != nil || gotFirst.Status != bestpractice.StatusExpired || gotFirst.SupersededBy != second.ID {
+	if err != nil || gotFirst.Status != report.StatusExpired || gotFirst.SupersededBy != second.ID {
 		t.Fatalf("reloaded first = %+v, err=%v", gotFirst, err)
 	}
 	gotSecond, ok := reloaded.Latest(now.Add(26 * time.Hour))
-	if !ok || gotSecond.Status != bestpractice.StatusExpired {
+	if !ok || gotSecond.Status != report.StatusExpired {
 		t.Fatalf("expired latest = %+v (ok=%v)", gotSecond, ok)
 	}
 }
@@ -157,7 +161,7 @@ func TestPreviewRenderingAndNoticeEscaping(t *testing.T) {
 		ID:      "pvc-abcd",
 		Created: now,
 		Expires: now.Add(48 * time.Hour),
-		Status:  bestpractice.StatusPending,
+		Status:  report.StatusPending,
 		Claims: []Claim{
 			{Cluster: "teh1", Team: "pay", Namespace: "app", Name: "old-disk"},
 			{Cluster: "teh2", Team: "ride", Namespace: "ns", Name: "r-disk"},
@@ -168,8 +172,8 @@ func TestPreviewRenderingAndNoticeEscaping(t *testing.T) {
 		Failed:      map[string]string{"ts2": "dial timeout"},
 		LabelErrors: map[string]string{"teh1": "label timeout"},
 	}
-	rt := bestpractice.Routing{
-		Groups: [][]string{{"pay"}},
+	rt := report.Routing{
+		Groups: []report.RecipientGroup{{Teams: []string{"pay"}}},
 		Others: []string{"ems@example.com"},
 		Cc:     []string{"cto@example.com"},
 	}
