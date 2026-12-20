@@ -68,11 +68,16 @@ bestPractice:
   # quorumImages: [rabbitmq, etcd, zookeeper, kafka, consul, nats, mongo, redis-sentinel, elasticsearch]
   docs: {}              # topic -> URL: pdb, quorum, rabbitmq, redis
   # Who gets which email, each with its findings in a PDF. A group of teams
-  # gets one email, to the union of its teams' admins (the Team CRs). The
-  # teams in no group share one email to `others`. `cc` is on every email.
+  # gets one email, to the union of its teams' admins (the Team CRs) plus any
+  # `additionalReceivers`. The teams in no group share one email to `others`.
+  # `cc` is on every email.
   # Put every team that must not go to `others` (e.g. snapppay's) in a group.
   recipients:
-    groups: []          # e.g. [[snapp-box, snapp-box-ai], [snapppay]]
+    groups: []
+      # - additionalReceivers:
+      #     - lead@example.com
+      #   teams: [team-a, team-b]
+      # - teams: [team-c]
     others: []          # e.g. [tech-ems@snapp.cab, tech-specialists@snapp.cab, tech-directors@snapp.cab]
     cc: []              # e.g. [cto@snapp.cab]
 
@@ -91,10 +96,14 @@ unusedPVCs:
   sendInterval: 15s
   # Who gets which email, using the same routing rules as bestPractice.recipients.
   # Each group of teams gets one email across all clusters, to the union of its
-  # teams' admins (the Team CRs). Teams in no group share one email to `others`.
-  # `cc` is on every email.
+  # teams' admins (the Team CRs) plus any `additionalReceivers`. Teams in no
+  # group share one email to `others`. `cc` is on every email.
   recipients:
-    groups: []          # e.g. [[snapp-box, snapp-box-ai], [snapppay]]
+    groups: []
+      # - additionalReceivers:
+      #     - lead@example.com
+      #   teams: [team-a, team-b]
+      # - teams: [team-c]
     others: []          # e.g. [tech-ems@snapp.cab]
     cc: []              # e.g. [cto@snapp.cab]
   # Set the OpenShift MCP HTTPS storage endpoint for each cluster to label.

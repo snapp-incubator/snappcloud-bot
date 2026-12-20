@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 func finding(cluster, team, name string) Finding {
@@ -21,7 +23,7 @@ func TestStoreLifecycle(t *testing.T) {
 	if sup, err := s.Add(first, t0); err != nil || len(sup) != 0 {
 		t.Fatalf("add: %v %v", sup, err)
 	}
-	if first.ID == "" || first.Status != StatusPending || !first.Expires.Equal(t0.Add(48*time.Hour)) {
+	if first.ID == "" || first.Status != report.StatusPending || !first.Expires.Equal(t0.Add(48*time.Hour)) {
 		t.Fatalf("first = %+v", first)
 	}
 
@@ -42,15 +44,15 @@ func TestStoreLifecycle(t *testing.T) {
 	// Persisted: a restart sees the same state.
 	s2 := NewStore(path, 48*time.Hour)
 	got, err := s2.Get(second.ID, t1)
-	if err != nil || got.Status != StatusPending || len(got.Findings) != 2 {
+	if err != nil || got.Status != report.StatusPending || len(got.Findings) != 2 {
 		t.Fatalf("reloaded = %+v, %v", got, err)
 	}
-	if old, _ := s2.Get(first.ID, t1); old.Status != StatusExpired {
+	if old, _ := s2.Get(first.ID, t1); old.Status != report.StatusExpired {
 		t.Errorf("superseded report status = %s", old.Status)
 	}
 
 	// Past its expiry, a pending report can no longer be approved.
-	if late, _ := s2.Get(second.ID, t1.Add(49*time.Hour)); late.Status != StatusExpired {
+	if late, _ := s2.Get(second.ID, t1.Add(49*time.Hour)); late.Status != report.StatusExpired {
 		t.Errorf("status after expiry = %s", late.Status)
 	}
 }
@@ -78,10 +80,10 @@ func TestUpdateAbortsOnError(t *testing.T) {
 	now := time.Now()
 	_, _ = s.Add(r, now)
 	_, err := s.Update(r.ID, now, func(r *Report) error {
-		r.Status = StatusSent
+		r.Status = report.StatusSent
 		return context.Canceled
 	})
-	if got, _ := s.Get(r.ID, now); err == nil || got.Status != StatusPending {
+	if got, _ := s.Get(r.ID, now); err == nil || got.Status != report.StatusPending {
 		t.Errorf("a failed update must not apply: %v %s", err, got.Status)
 	}
 }

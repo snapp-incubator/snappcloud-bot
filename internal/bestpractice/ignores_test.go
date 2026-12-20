@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 var ignoreNow = time.Date(2026, 11, 7, 10, 0, 0, 0, time.UTC)
@@ -95,12 +97,12 @@ func TestEmailListsIgnoredFindings(t *testing.T) {
 	ig := IgnoredFinding{Finding: f, Ignore: Ignore{Cluster: f.Cluster, Namespace: f.Namespace, Kind: f.Kind, Name: f.Name,
 		Rule: f.Rule, By: "jane", Reason: "cache only", At: ignoreNow, Expires: ignoreNow.Add(IgnoreTTL)}}
 
-	ms := Routing{Groups: [][]string{{"pay"}}}.Mailings(nil, []IgnoredFinding{ig}, map[string][]string{"pay": {"a@snapp.cab"}})
+	ms := Mailings(report.Routing{Groups: []report.RecipientGroup{{Teams: []string{"pay"}}}}, nil, []IgnoredFinding{ig}, map[string][]string{"pay": {"a@snapp.cab"}})
 	if len(ms) != 1 || len(ms[0].Findings) != 0 || len(ms[0].Ignored) != 1 || ms[0].To[0] != "a@snapp.cab" {
 		t.Fatalf("mailings = %+v", ms)
 	}
-	ms = Routing{}.Mailings(nil, []IgnoredFinding{ig}, nil)
-	if len(ms) != 1 || ms[0].Name != OthersName || ms[0].Teams[0] != "pay" {
+	ms = Mailings(report.Routing{}, nil, []IgnoredFinding{ig}, nil)
+	if len(ms) != 1 || ms[0].Name != report.OthersName || ms[0].Teams[0] != "pay" {
 		t.Fatalf("others = %+v", ms)
 	}
 

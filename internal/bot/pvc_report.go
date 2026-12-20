@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/snapp-incubator/snappcloud-bot/internal/authzclient"
-	"github.com/snapp-incubator/snappcloud-bot/internal/bestpractice"
 	"github.com/snapp-incubator/snappcloud-bot/internal/mattermost"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 	"github.com/snapp-incubator/snappcloud-bot/internal/schedule"
 	"github.com/snapp-incubator/snappcloud-bot/internal/unusedpvc"
 )
@@ -24,7 +24,7 @@ type PVCReportOptions struct {
 	AdminChannel string
 	Messenger    reportMessenger
 	Mailer       reportMailer
-	Routing      bestpractice.Routing
+	Routing      report.Routing
 	Location     *time.Location
 	Pace         time.Duration
 	RetryWait    time.Duration
@@ -89,8 +89,8 @@ func (s *Service) BuildPVCReport(ctx context.Context) error {
 	if len(inv.Scanned) == 0 {
 		var b strings.Builder
 		b.WriteString("⚠️ The unused PVC report could not run: no cluster could be read.\n")
-		for _, c := range bestpractice.SortedKeys(inv.Failed) {
-			fmt.Fprintf(&b, "- %s: %s\n", c, bestpractice.FirstLine(inv.Failed[c], 200))
+		for _, c := range report.SortedKeys(inv.Failed) {
+			fmt.Fprintf(&b, "- %s: %s\n", c, report.FirstLine(inv.Failed[c], 200))
 		}
 		_ = s.post(ctx, pf.AdminChannel, "", b.String())
 		return errors.New("no cluster could be read")
@@ -148,7 +148,7 @@ func (s *Service) PVCReportSlotSkipped(slot, next time.Time) {
 	msg := fmt.Sprintf("⚠️ The unused PVC report due %s was skipped: it was already later than "+
 		"`unusedPVCs.catchUp` allows (the bot was down, or the schedule changed). "+
 		"The next scheduled run is %s; `report run pvc` builds one now.",
-		bestpractice.FormatTime(slot, pf.Location), bestpractice.FormatTime(next, pf.Location))
+		report.FormatTime(slot, pf.Location), report.FormatTime(next, pf.Location))
 	if err := s.post(context.Background(), pf.AdminChannel, "", msg); err != nil {
 		s.log.Warn("unused PVC report: could not post skipped slot", "slot", slot, "err", err)
 	}
@@ -189,7 +189,7 @@ func (s *Service) pvcStatusLine() string {
 	}
 	if pf.runner != nil {
 		if next, ok := pf.runner.Next(); ok {
-			fmt.Fprintf(&b, "\nNext scheduled PVC run: %s.", bestpractice.FormatTime(next, pf.Location))
+			fmt.Fprintf(&b, "\nNext scheduled PVC run: %s.", report.FormatTime(next, pf.Location))
 		} else {
 			b.WriteString("\nNo PVC schedule is configured; `report run pvc` builds one.")
 		}
@@ -200,20 +200,20 @@ func (s *Service) pvcStatusLine() string {
 func (s *Service) pvcNotPendingReason(r unusedpvc.Report) string {
 	loc := s.pvc.Location
 	switch r.Status {
-	case bestpractice.StatusSending:
+	case report.StatusSending:
 		return fmt.Sprintf("Report `%s` is being sent now (approved by %s).", r.ID, r.DecidedBy)
-	case bestpractice.StatusSent:
+	case report.StatusSent:
 		return fmt.Sprintf("Report `%s` was already sent, approved by %s at %s.", r.ID, r.DecidedBy,
-			bestpractice.FormatTime(r.DecidedAt, loc))
-	case bestpractice.StatusRejected:
+			report.FormatTime(r.DecidedAt, loc))
+	case report.StatusRejected:
 		return fmt.Sprintf("Report `%s` was rejected by %s at %s.", r.ID, r.DecidedBy,
-			bestpractice.FormatTime(r.DecidedAt, loc))
-	case bestpractice.StatusExpired:
+			report.FormatTime(r.DecidedAt, loc))
+	case report.StatusExpired:
 		if r.SupersededBy != "" {
 			return fmt.Sprintf("Report `%s` expired: report `%s` replaced it.", r.ID, r.SupersededBy)
 		}
 		return fmt.Sprintf("Report `%s` expired at %s: its data is too old to send. `report run pvc` builds a fresh one.",
-			r.ID, bestpractice.FormatTime(r.Expires, loc))
+			r.ID, report.FormatTime(r.Expires, loc))
 	}
 	return ""
 }
@@ -223,7 +223,7 @@ func (s *Service) pendingPVCReport(id string) (unusedpvc.Report, string) {
 	if err != nil {
 		return r, fmt.Sprintf("❔ No report `%s`. `report status` shows the latest.", id)
 	}
-	if r.Status != bestpractice.StatusPending {
+	if r.Status != report.StatusPending {
 		return r, s.pvcNotPendingReason(r)
 	}
 	return r, ""
@@ -255,14 +255,14 @@ func (s *Service) pvcReject(ctx context.Context, identity, id string) string {
 	pf := s.pvc
 	now := pf.now()
 	r, err := pf.Store.Update(id, now, func(r *unusedpvc.Report) error {
-		if r.Status != bestpractice.StatusPending {
+		if r.Status != report.StatusPending {
 			return errNotPending
 		}
-		r.Status, r.DecidedBy, r.DecidedAt = bestpractice.StatusRejected, identity, now
+		r.Status, r.DecidedBy, r.DecidedAt = report.StatusRejected, identity, now
 		return nil
 	})
 	switch {
-	case errors.Is(err, bestpractice.ErrNotFound):
+	case errors.Is(err, report.ErrNotFound):
 		return fmt.Sprintf("❔ No report `%s`. `report status` shows the latest.", id)
 	case errors.Is(err, errNotPending):
 		return s.pvcNotPendingReason(r)
@@ -281,7 +281,7 @@ func (s *Service) pvcExclude(id string, teams []string) string {
 	}
 	var unknown []string
 	r, err := s.pvc.Store.Update(id, s.pvc.now(), func(r *unusedpvc.Report) error {
-		if r.Status != bestpractice.StatusPending {
+		if r.Status != report.StatusPending {
 			return errNotPending
 		}
 		has := map[string]bool{}
@@ -303,7 +303,7 @@ func (s *Service) pvcExclude(id string, teams []string) string {
 		return nil
 	})
 	switch {
-	case errors.Is(err, bestpractice.ErrNotFound):
+	case errors.Is(err, report.ErrNotFound):
 		return fmt.Sprintf("❔ No report `%s`. `report status` shows the latest.", id)
 	case errors.Is(err, errNotPending):
 		return s.pvcNotPendingReason(r)
@@ -346,21 +346,21 @@ func (s *Service) deliverPVCReport(ctx context.Context, id, by string) error {
 	pf := s.pvc
 	now := pf.now()
 	r, err := pf.Store.Update(id, now, func(r *unusedpvc.Report) error {
-		if r.Status != bestpractice.StatusPending {
+		if r.Status != report.StatusPending {
 			return errNotPending
 		}
-		r.Status, r.DecidedBy, r.DecidedAt = bestpractice.StatusSending, by, now
+		r.Status, r.DecidedBy, r.DecidedAt = report.StatusSending, by, now
 		return nil
 	})
 	if err != nil {
 		return err
 	}
 
-	d := &bestpractice.Delivery{}
+	d := &report.Delivery{}
 	s.sendPVCMailings(ctx, unusedpvc.Mailings(pf.Routing, r.Sendable(), r.Admins), d)
 
 	r, err = pf.Store.Update(id, pf.now(), func(r *unusedpvc.Report) error {
-		r.Status, r.Delivery = bestpractice.StatusSent, d
+		r.Status, r.Delivery = report.StatusSent, d
 		return nil
 	})
 	if err != nil {
@@ -375,7 +375,7 @@ func (s *Service) deliverPVCReport(ctx context.Context, id, by string) error {
 	return nil
 }
 
-func (s *Service) sendPVCMailings(ctx context.Context, ms []bestpractice.TeamGroup[unusedpvc.Claim], d *bestpractice.Delivery) {
+func (s *Service) sendPVCMailings(ctx context.Context, ms []report.TeamGroup[unusedpvc.Claim], d *report.Delivery) {
 	pf := s.pvc
 	for i, m := range ms {
 		if ctx.Err() != nil {
@@ -403,8 +403,8 @@ func (s *Service) pvcResend(identity, id string) string {
 	if err != nil {
 		return fmt.Sprintf("❔ No report `%s`. `report status` shows the latest.", id)
 	}
-	if r.Status != bestpractice.StatusSent {
-		if r.Status == bestpractice.StatusPending {
+	if r.Status != report.StatusSent {
+		if r.Status == report.StatusPending {
 			return fmt.Sprintf("Report `%s` is not sent yet: `report approve %s` sends it.", id, id)
 		}
 		return s.pvcNotPendingReason(r)
@@ -428,10 +428,10 @@ func (s *Service) pvcResend(identity, id string) string {
 func (s *Service) resendPVCReport(ctx context.Context, id, by string) error {
 	pf := s.pvc
 	r, err := pf.Store.Update(id, pf.now(), func(r *unusedpvc.Report) error {
-		if r.Status != bestpractice.StatusSent || r.Delivery == nil {
+		if r.Status != report.StatusSent || r.Delivery == nil {
 			return errNotPending
 		}
-		r.Status = bestpractice.StatusSending
+		r.Status = report.StatusSending
 		return nil
 	})
 	if err != nil {
@@ -439,7 +439,7 @@ func (s *Service) resendPVCReport(ctx context.Context, id, by string) error {
 	}
 	old := *r.Delivery
 
-	var todo []bestpractice.TeamGroup[unusedpvc.Claim]
+	var todo []report.TeamGroup[unusedpvc.Claim]
 	now := map[string]bool{}
 	for _, m := range unusedpvc.Mailings(pf.Routing, r.Sendable(), r.Admins) {
 		now[m.Name] = true
@@ -447,7 +447,7 @@ func (s *Service) resendPVCReport(ctx context.Context, id, by string) error {
 			todo = append(todo, m)
 		}
 	}
-	run := &bestpractice.Delivery{}
+	run := &report.Delivery{}
 	s.sendPVCMailings(ctx, todo, run)
 
 	d := old
@@ -464,7 +464,7 @@ func (s *Service) resendPVCReport(ctx context.Context, id, by string) error {
 	d.Interrupted = run.Interrupted
 
 	r, err = pf.Store.Update(id, pf.now(), func(r *unusedpvc.Report) error {
-		r.Status, r.Delivery = bestpractice.StatusSent, &d
+		r.Status, r.Delivery = report.StatusSent, &d
 		return nil
 	})
 	if err != nil {

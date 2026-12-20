@@ -1,36 +1,23 @@
 package bestpractice
 
 import (
-	"crypto/rand"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"sync"
 	"time"
-)
 
-// Status is where a report is in its life: built, waiting for a cloud admin,
-// then sent, rejected or expired.
-type Status string
-
-const (
-	StatusPending  Status = "pending"
-	StatusSending  Status = "sending"
-	StatusSent     Status = "sent"
-	StatusRejected Status = "rejected"
-	StatusExpired  Status = "expired"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 // Report is one scan and what became of it.
 type Report struct {
-	ID       string    `json:"id"`
-	Created  time.Time `json:"created"`
-	Expires  time.Time `json:"expires"`
-	Status   Status    `json:"status"`
-	Findings []Finding `json:"findings"`
+	ID       string        `json:"id"`
+	Created  time.Time     `json:"created"`
+	Expires  time.Time     `json:"expires"`
+	Status   report.Status `json:"status"`
+	Findings []Finding     `json:"findings"`
 	// Admins maps each team to its admins' emails, from the Team CRs.
 	Admins   map[string][]string `json:"admins"`
 	Scanned  []string            `json:"scanned"`
@@ -44,9 +31,9 @@ type Report struct {
 	DecidedBy string    `json:"decidedBy,omitempty"`
 	DecidedAt time.Time `json:"decidedAt,omitempty"`
 	// SupersededBy names the report that replaced this one while pending.
-	SupersededBy string    `json:"supersededBy,omitempty"`
-	Diff         Diff      `json:"diff"`
-	Delivery     *Delivery `json:"delivery,omitempty"`
+	SupersededBy string           `json:"supersededBy,omitempty"`
+	Diff         Diff             `json:"diff"`
+	Delivery     *report.Delivery `json:"delivery,omitempty"`
 }
 
 // Diff compares a report with the one before it, over the clusters both read.
@@ -56,19 +43,6 @@ type Diff struct {
 	Fixed    int    `json:"fixed"`
 	// OpenLong counts findings first seen three or more weeks ago.
 	OpenLong int `json:"openLong"`
-}
-
-// Delivery is what happened when an approved report was sent.
-type Delivery struct {
-	// Sent and SendFailed name emails by their mailing's name.
-	Sent       []string `json:"sent,omitempty"`
-	SendFailed []string `json:"sendFailed,omitempty"`
-	// Unrouted names the emails nobody was configured to receive.
-	Unrouted []string `json:"unrouted,omitempty"`
-	// Rejected are the addresses that were skipped: the mail server refused
-	// them, or they are not addresses.
-	Rejected    []string `json:"rejected,omitempty"`
-	Interrupted bool     `json:"interrupted,omitempty"`
 }
 
 // Teams returns the teams a report has findings for, excluded ones left out.
@@ -108,9 +82,6 @@ func (r Report) SendableIgnored() []IgnoredFinding {
 	}
 	return out
 }
-
-// ErrNotFound means no report has that id.
-var ErrNotFound = errors.New("no report with that id")
 
 // keepReports bounds the history kept on disk: the latest is what commands
 // act on, the one before it is what the diff compares with.
@@ -167,7 +138,7 @@ func (s *Store) Add(r *Report, now time.Time) (superseded []Report, err error) {
 	r.ID = id
 	r.Created = now
 	r.Expires = now.Add(s.expireAfter)
-	r.Status = StatusPending
+	r.Status = report.StatusPending
 
 	if n := len(s.st.Reports); n > 0 {
 		r.Diff = diff(s.st.Reports[n-1], r)
@@ -192,8 +163,8 @@ func (s *Store) Add(r *Report, now time.Time) (superseded []Report, err error) {
 
 	for _, old := range s.st.Reports {
 		s.expire(old, now)
-		if old.Status == StatusPending {
-			old.Status = StatusExpired
+		if old.Status == report.StatusPending {
+			old.Status = report.StatusExpired
 			old.SupersededBy = r.ID
 			superseded = append(superseded, *old)
 		}
@@ -247,8 +218,8 @@ func clusterOfKey(k string) string {
 
 // expire moves a pending report past its expiry to expired. Caller holds mu.
 func (s *Store) expire(r *Report, now time.Time) {
-	if r.Status == StatusPending && now.After(r.Expires) {
-		r.Status = StatusExpired
+	if r.Status == report.StatusPending && now.After(r.Expires) {
+		r.Status = report.StatusExpired
 	}
 }
 
@@ -262,7 +233,7 @@ func (s *Store) Get(id string, now time.Time) (Report, error) {
 			return *r, nil
 		}
 	}
-	return Report{}, ErrNotFound
+	return Report{}, report.ErrNotFound
 }
 
 // Latest returns the newest report.
@@ -294,7 +265,7 @@ func (s *Store) Update(id string, now time.Time, fn func(*Report) error) (Report
 		*r = cp
 		return cp, s.flush()
 	}
-	return Report{}, ErrNotFound
+	return Report{}, report.ErrNotFound
 }
 
 // LastSlot is the timer slot that last fired (or was skipped).
@@ -337,31 +308,9 @@ func (s *Store) flush() error {
 	return os.Rename(tmp, s.path)
 }
 
-// idAlphabet leaves out the characters people misread when they type an id
-// back, as schedule ids do.
-const idAlphabet = "abcdefghjkmnpqrstwxyz23456789"
-
-// NewReportID generates a short random report ID not present in taken.
-func NewReportID(length int, taken func(string) bool) (string, error) {
-	buf := make([]byte, length)
-	for attempt := 0; attempt < 8; attempt++ {
-		if _, err := rand.Read(buf); err != nil {
-			return "", fmt.Errorf("generate report id: %w", err)
-		}
-		id := make([]byte, len(buf))
-		for i, b := range buf {
-			id[i] = idAlphabet[int(b)%len(idAlphabet)]
-		}
-		if !taken(string(id)) {
-			return string(id), nil
-		}
-	}
-	return "", errors.New("could not generate a unique report id")
-}
-
 // newID returns a short random id. Caller holds mu.
 func (s *Store) newID() (string, error) {
-	return NewReportID(5, func(id string) bool {
+	return report.NewReportID(5, func(id string) bool {
 		for _, r := range s.st.Reports {
 			if r.ID == id {
 				return true

@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/snapp-incubator/snappcloud-bot/internal/botoauth"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 // Config is the root configuration document.
@@ -93,7 +94,7 @@ type BestPractice struct {
 	// Docs links each topic (pdb, quorum, rabbitmq, redis) to a user-docs page.
 	Docs map[string]string `yaml:"docs"`
 	// Recipients decides who each report email goes to.
-	Recipients ReportRecipients `yaml:"recipients"`
+	Recipients report.Routing `yaml:"recipients"`
 }
 
 // UnusedPVCs configures the scheduled PVC report.
@@ -111,22 +112,11 @@ type UnusedPVCs struct {
 	Clusters     []string `yaml:"clusters"` // defaults to all agent clusters
 	Timeout      string   `yaml:"timeout"`
 	SendInterval string   `yaml:"sendInterval"`
-	Cc           []string `yaml:"cc"` // legacy alias merged into recipients.cc
 	// Recipients routes each PVC report email by team group, matching bestPractice.recipients.
-	Recipients ReportRecipients `yaml:"recipients"`
+	Recipients report.Routing `yaml:"recipients"`
 	// LabelEndpoints enables the candidate label on the configured clusters.
 	LabelEndpoints map[string]string `yaml:"labelEndpoints"`
 	LabelTokenEnv  string            `yaml:"labelTokenEnv"`
-}
-
-// ReportRecipients routes the report's emails. Each group of teams gets one
-// email, to the union of its teams' admins (from the Team CRs); the teams in
-// no group share one email to Others. Cc is on every email.
-type ReportRecipients struct {
-	// Groups, e.g. [[snapp-box, snapp-box-ai], [snapppay]].
-	Groups [][]string `yaml:"groups"`
-	Others []string   `yaml:"others"`
-	Cc     []string   `yaml:"cc"`
 }
 
 // Schedules configures user-defined recurring queries. Each one costs an LLM

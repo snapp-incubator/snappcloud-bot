@@ -13,19 +13,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
-// Tool names served by openshift-mcp.
-const (
-	ToolAudit = "disruption_audit"
-	ToolTeams = "list_teams"
-)
-
-// Caller runs one MCP tool on one cluster with the bot's own authority. The
-// brain implements it; nothing a user or the model sends reaches it.
-type Caller interface {
-	CallSystemTool(ctx context.Context, cluster, tool string, args map[string]any) (string, error)
-}
+// ToolAudit is served by openshift-mcp.
+const ToolAudit = "disruption_audit"
 
 // IntOrPercent is a PDB's minAvailable or maxUnavailable exactly as written:
 // an integer, or a string such as "50%" (or, rarely, "1").
@@ -128,17 +121,11 @@ type Audit struct {
 	NotInstalled []string           `json:"notInstalled"`
 }
 
-// Team is one Team CR: who administers it.
-type Team struct {
-	Team   string   `json:"team"`
-	Admins []string `json:"admins"`
-}
-
 // ClusterInventory is everything collected from one cluster.
 type ClusterInventory struct {
 	Cluster string
 	Audit   Audit
-	Teams   []Team
+	Teams   []report.Team
 }
 
 // Inventory is one collection across clusters. A cluster that could not be
@@ -162,39 +149,11 @@ func (inv Inventory) Scanned() []string {
 // TeamAdmins merges every cluster's Team CRs into team -> admins. A team exists
 // once per cluster, and its admin lists can differ between them.
 func (inv Inventory) TeamAdmins() map[string][]string {
-	clusterTeams := make([][]Team, len(inv.Clusters))
+	clusterTeams := make([][]report.Team, len(inv.Clusters))
 	for i, c := range inv.Clusters {
 		clusterTeams[i] = c.Teams
 	}
-	return MergeTeamAdmins(clusterTeams...)
-}
-
-// MergeTeamAdmins combines Team CR lists across clusters into a sorted,
-// deduplicated map from team name to normalized admin email addresses.
-func MergeTeamAdmins(clusters ...[]Team) map[string][]string {
-	seen := map[string]map[string]bool{}
-	for _, teams := range clusters {
-		for _, t := range teams {
-			if seen[t.Team] == nil {
-				seen[t.Team] = map[string]bool{}
-			}
-			for _, a := range t.Admins {
-				if a = strings.ToLower(strings.TrimSpace(a)); a != "" {
-					seen[t.Team][a] = true
-				}
-			}
-		}
-	}
-	out := make(map[string][]string, len(seen))
-	for team, admins := range seen {
-		list := make([]string, 0, len(admins))
-		for a := range admins {
-			list = append(list, a)
-		}
-		sort.Strings(list)
-		out[team] = list
-	}
-	return out
+	return report.MergeTeamAdmins(clusterTeams...)
 }
 
 // collectConcurrency bounds how many clusters are audited at once: each audit
@@ -202,7 +161,7 @@ func MergeTeamAdmins(clusters ...[]Team) map[string][]string {
 const collectConcurrency = 4
 
 // Collect audits every cluster. One cluster failing does not stop the others.
-func Collect(ctx context.Context, c Caller, clusters, quorumImages []string) Inventory {
+func Collect(ctx context.Context, c report.Caller, clusters, quorumImages []string) Inventory {
 	inv := Inventory{Failed: map[string]string{}}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -228,7 +187,7 @@ func Collect(ctx context.Context, c Caller, clusters, quorumImages []string) Inv
 	return inv
 }
 
-func collectCluster(ctx context.Context, c Caller, cluster string, quorumImages []string) (ClusterInventory, error) {
+func collectCluster(ctx context.Context, c report.Caller, cluster string, quorumImages []string) (ClusterInventory, error) {
 	args := map[string]any{}
 	if len(quorumImages) > 0 {
 		args["quorum_images"] = quorumImages
@@ -249,15 +208,15 @@ func collectCluster(ctx context.Context, c Caller, cluster string, quorumImages 
 	}
 	// Without teams there are no recipients, and a report that silently has
 	// none is worse than one that says the cluster failed.
-	raw, err = c.CallSystemTool(ctx, cluster, ToolTeams, map[string]any{})
+	raw, err = c.CallSystemTool(ctx, cluster, report.ToolTeams, map[string]any{})
 	if err != nil {
-		return ClusterInventory{}, fmt.Errorf("%s: %w", ToolTeams, err)
+		return ClusterInventory{}, fmt.Errorf("%s: %w", report.ToolTeams, err)
 	}
 	var teams struct {
-		Teams []Team `json:"teams"`
+		Teams []report.Team `json:"teams"`
 	}
 	if err := json.Unmarshal([]byte(raw), &teams); err != nil {
-		return ClusterInventory{}, fmt.Errorf("decode %s: %w", ToolTeams, err)
+		return ClusterInventory{}, fmt.Errorf("decode %s: %w", report.ToolTeams, err)
 	}
 	ci.Teams = teams.Teams
 	return ci, nil

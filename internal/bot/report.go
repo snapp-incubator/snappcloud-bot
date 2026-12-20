@@ -13,6 +13,7 @@ import (
 	"github.com/snapp-incubator/snappcloud-bot/internal/mail"
 	"github.com/snapp-incubator/snappcloud-bot/internal/mattermost"
 	"github.com/snapp-incubator/snappcloud-bot/internal/metrics"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 	"github.com/snapp-incubator/snappcloud-bot/internal/schedule"
 )
 
@@ -54,7 +55,7 @@ type ReportOptions struct {
 	Messenger    reportMessenger
 	Mailer       reportMailer
 	// Routing decides which email each team's findings go in, and to whom.
-	Routing  bestpractice.Routing
+	Routing  report.Routing
 	Location *time.Location
 	// Docs maps a rule topic (pdb, quorum, rabbitmq, redis) to a docs page.
 	Docs map[string]string
@@ -201,7 +202,7 @@ func (s *Service) ReportSlotSkipped(slot, next time.Time) {
 	msg := fmt.Sprintf("⚠️ The best-practice report due %s was skipped: it was already later than "+
 		"`bestPractice.catchUp` allows (the bot was down, or the schedule changed). "+
 		"The next scheduled run is %s; `report run bestpractice` builds one now.",
-		bestpractice.FormatTime(slot, rf.Location), bestpractice.FormatTime(next, rf.Location))
+		report.FormatTime(slot, rf.Location), report.FormatTime(next, rf.Location))
 	if err := s.post(context.Background(), rf.AdminChannel, "", msg); err != nil {
 		s.log.Warn("best-practice report: could not post the skipped slot", "slot", slot, "err", err)
 	}
@@ -370,7 +371,7 @@ func (s *Service) reportStatus() string {
 	}
 	if rf.runner != nil {
 		if next, ok := rf.runner.Next(); ok {
-			fmt.Fprintf(&b, "\nNext scheduled run: %s.", bestpractice.FormatTime(next, rf.Location))
+			fmt.Fprintf(&b, "\nNext scheduled run: %s.", report.FormatTime(next, rf.Location))
 		} else {
 			b.WriteString("\nNo schedule is configured; `report run bestpractice` builds one.")
 		}
@@ -408,20 +409,20 @@ func (s *Service) reportDo(kind string, fn func(context.Context) error) string {
 func (s *Service) notPendingReason(r bestpractice.Report) string {
 	loc := s.report.Location
 	switch r.Status {
-	case bestpractice.StatusSending:
+	case report.StatusSending:
 		return fmt.Sprintf("Report `%s` is being sent now (approved by %s).", r.ID, r.DecidedBy)
-	case bestpractice.StatusSent:
+	case report.StatusSent:
 		return fmt.Sprintf("Report `%s` was already sent, approved by %s at %s.", r.ID, r.DecidedBy,
-			bestpractice.FormatTime(r.DecidedAt, loc))
-	case bestpractice.StatusRejected:
+			report.FormatTime(r.DecidedAt, loc))
+	case report.StatusRejected:
 		return fmt.Sprintf("Report `%s` was rejected by %s at %s.", r.ID, r.DecidedBy,
-			bestpractice.FormatTime(r.DecidedAt, loc))
-	case bestpractice.StatusExpired:
+			report.FormatTime(r.DecidedAt, loc))
+	case report.StatusExpired:
 		if r.SupersededBy != "" {
 			return fmt.Sprintf("Report `%s` expired: report `%s` replaced it.", r.ID, r.SupersededBy)
 		}
 		return fmt.Sprintf("Report `%s` expired at %s: its data is too old to send. `report run bestpractice` builds a fresh one.",
-			r.ID, bestpractice.FormatTime(r.Expires, loc))
+			r.ID, report.FormatTime(r.Expires, loc))
 	}
 	return ""
 }
@@ -431,7 +432,7 @@ func (s *Service) pendingReport(id string) (bestpractice.Report, string) {
 	if err != nil {
 		return r, fmt.Sprintf("❔ No report `%s`. `report status` shows the latest.", id)
 	}
-	if r.Status != bestpractice.StatusPending {
+	if r.Status != report.StatusPending {
 		return r, s.notPendingReason(r)
 	}
 	return r, ""
@@ -442,7 +443,7 @@ func (s *Service) reportApprove(identity, id string) string {
 	if why != "" {
 		return why
 	}
-	mailings := s.report.Routing.Mailings(r.Sendable(), r.SendableIgnored(), r.Admins)
+	mailings := bestpractice.Mailings(s.report.Routing, r.Sendable(), r.SendableIgnored(), r.Admins)
 	if len(mailings) == 0 {
 		return fmt.Sprintf("Report `%s` has nothing to send to any team. `report reject %s` closes it.", id, id)
 	}
@@ -468,14 +469,14 @@ func (s *Service) reportReject(ctx context.Context, identity, id string) string 
 	rf := s.report
 	now := rf.now()
 	r, err := rf.Store.Update(id, now, func(r *bestpractice.Report) error {
-		if r.Status != bestpractice.StatusPending {
+		if r.Status != report.StatusPending {
 			return errNotPending
 		}
-		r.Status, r.DecidedBy, r.DecidedAt = bestpractice.StatusRejected, identity, now
+		r.Status, r.DecidedBy, r.DecidedAt = report.StatusRejected, identity, now
 		return nil
 	})
 	switch {
-	case errors.Is(err, bestpractice.ErrNotFound):
+	case errors.Is(err, report.ErrNotFound):
 		return fmt.Sprintf("❔ No report `%s`. `report status` shows the latest.", id)
 	case errors.Is(err, errNotPending):
 		return s.notPendingReason(r)
@@ -496,7 +497,7 @@ func (s *Service) reportExclude(id string, teams []string) string {
 	}
 	var unknown []string
 	r, err := s.report.Store.Update(id, s.report.now(), func(r *bestpractice.Report) error {
-		if r.Status != bestpractice.StatusPending {
+		if r.Status != report.StatusPending {
 			return errNotPending
 		}
 		has := map[string]bool{}
@@ -521,7 +522,7 @@ func (s *Service) reportExclude(id string, teams []string) string {
 		return nil
 	})
 	switch {
-	case errors.Is(err, bestpractice.ErrNotFound):
+	case errors.Is(err, report.ErrNotFound):
 		return fmt.Sprintf("❔ No report `%s`. `report status` shows the latest.", id)
 	case errors.Is(err, errNotPending):
 		return s.notPendingReason(r)
@@ -560,7 +561,7 @@ func (s *Service) reportPreview(ctx context.Context, p mattermost.Post, id, team
 		return fmt.Sprintf("Team `%s` is **excluded** from report `%s`, so nothing is sent for it. Its findings:\n```text\n%s```",
 			team, id, bestpractice.FindingsText(fs, rf.Docs))
 	}
-	m, _ := bestpractice.MailingOf(rf.Routing.Mailings(r.Sendable(), ignored, r.Admins), team)
+	m, _ := bestpractice.MailingOf(bestpractice.Mailings(rf.Routing, r.Sendable(), ignored, r.Admins), team)
 	e, err := bestpractice.ReportEmail(m, rf.Docs, rf.Rules.DisabledRules, rf.Mailer.CanReply(), r.Created, rf.Location)
 	if err != nil {
 		return "🚫 " + err.Error()
@@ -612,21 +613,21 @@ func (s *Service) deliverReport(ctx context.Context, id, by string) error {
 	rf := s.report
 	now := rf.now()
 	r, err := rf.Store.Update(id, now, func(r *bestpractice.Report) error {
-		if r.Status != bestpractice.StatusPending {
+		if r.Status != report.StatusPending {
 			return errNotPending
 		}
-		r.Status, r.DecidedBy, r.DecidedAt = bestpractice.StatusSending, by, now
+		r.Status, r.DecidedBy, r.DecidedAt = report.StatusSending, by, now
 		return nil
 	})
 	if err != nil {
 		return err
 	}
 
-	d := &bestpractice.Delivery{}
-	s.sendMailings(ctx, r, rf.Routing.Mailings(r.Sendable(), rf.ignoredToMail(r), r.Admins), d)
+	d := &report.Delivery{}
+	s.sendMailings(ctx, r, bestpractice.Mailings(rf.Routing, r.Sendable(), rf.ignoredToMail(r), r.Admins), d)
 
 	r, err = rf.Store.Update(id, rf.now(), func(r *bestpractice.Report) error {
-		r.Status, r.Delivery = bestpractice.StatusSent, d
+		r.Status, r.Delivery = report.StatusSent, d
 		return nil
 	})
 	if err != nil {
@@ -643,7 +644,7 @@ func (s *Service) deliverReport(ctx context.Context, id, by string) error {
 }
 
 // sendMailings sends each mailing, Pace apart, recording outcomes in d.
-func (s *Service) sendMailings(ctx context.Context, r bestpractice.Report, ms []bestpractice.Mailing, d *bestpractice.Delivery) {
+func (s *Service) sendMailings(ctx context.Context, r bestpractice.Report, ms []bestpractice.Mailing, d *report.Delivery) {
 	for i, m := range ms {
 		if ctx.Err() != nil {
 			d.Interrupted = true
@@ -667,8 +668,8 @@ func (s *Service) reportResend(identity, id string) string {
 	if err != nil {
 		return fmt.Sprintf("❔ No report `%s`. `report status` shows the latest.", id)
 	}
-	if r.Status != bestpractice.StatusSent {
-		if r.Status == bestpractice.StatusPending {
+	if r.Status != report.StatusSent {
+		if r.Status == report.StatusPending {
 			return fmt.Sprintf("Report `%s` is not sent yet: `report approve %s` sends it.", id, id)
 		}
 		return s.notPendingReason(r)
@@ -694,10 +695,10 @@ func (s *Service) reportResend(identity, id string) string {
 func (s *Service) resendReport(ctx context.Context, id, by string) error {
 	rf := s.report
 	r, err := rf.Store.Update(id, rf.now(), func(r *bestpractice.Report) error {
-		if r.Status != bestpractice.StatusSent || r.Delivery == nil {
+		if r.Status != report.StatusSent || r.Delivery == nil {
 			return errNotPending
 		}
-		r.Status = bestpractice.StatusSending
+		r.Status = report.StatusSending
 		return nil
 	})
 	if err != nil {
@@ -707,13 +708,13 @@ func (s *Service) resendReport(ctx context.Context, id, by string) error {
 
 	var todo []bestpractice.Mailing
 	now := map[string]bool{}
-	for _, m := range rf.Routing.Mailings(r.Sendable(), rf.ignoredToMail(r), r.Admins) {
+	for _, m := range bestpractice.Mailings(rf.Routing, r.Sendable(), rf.ignoredToMail(r), r.Admins) {
 		now[m.Name] = true
 		if !contains(old.Sent, m.Name) {
 			todo = append(todo, m)
 		}
 	}
-	run := &bestpractice.Delivery{}
+	run := &report.Delivery{}
 	s.sendMailings(ctx, r, todo, run)
 
 	// Fold this run into the delivery: what went out now is sent.
@@ -731,7 +732,7 @@ func (s *Service) resendReport(ctx context.Context, id, by string) error {
 	d.Interrupted = run.Interrupted
 
 	r, err = rf.Store.Update(id, rf.now(), func(r *bestpractice.Report) error {
-		r.Status, r.Delivery = bestpractice.StatusSent, &d
+		r.Status, r.Delivery = report.StatusSent, &d
 		return nil
 	})
 	if err != nil {
@@ -762,7 +763,7 @@ func union(a, b []string) []string {
 
 // sendReportEmail sends one mailing and records the outcome.
 func (s *Service) sendReportEmail(ctx context.Context, r bestpractice.Report, m bestpractice.Mailing,
-	d *bestpractice.Delivery) string {
+	d *report.Delivery) string {
 	rf := s.report
 	if !m.Recipients() {
 		s.log.Warn("best-practice report: email has nobody to go to", "email", m.Name)
@@ -783,7 +784,7 @@ func (s *Service) sendReportEmail(ctx context.Context, r bestpractice.Report, m 
 }
 
 func (s *Service) sendEmailWithRetry(ctx context.Context, mailer reportMailer, kind, name string,
-	msg mail.Message, retryWait time.Duration, d *bestpractice.Delivery) string {
+	msg mail.Message, retryWait time.Duration, d *report.Delivery) string {
 	rejected, err := mailer.Send(ctx, msg)
 	// A 4xx means nothing was sent and the server may take it later, most
 	// often because we are over its rate limit: wait, then send it again.

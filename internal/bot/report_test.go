@@ -18,6 +18,7 @@ import (
 	"github.com/snapp-incubator/snappcloud-bot/internal/bestpractice"
 	"github.com/snapp-incubator/snappcloud-bot/internal/mail"
 	"github.com/snapp-incubator/snappcloud-bot/internal/mattermost"
+	"github.com/snapp-incubator/snappcloud-bot/internal/report"
 )
 
 const adminChannel = "admins"
@@ -181,7 +182,7 @@ func reportInventory() bestpractice.Inventory {
 				"pay-prod": {Team: "pay"}, "pay-secret": {Team: "pay"}, "ops-prod": {Team: "ops"}, "orphan": {},
 			},
 		},
-		Teams: []bestpractice.Team{
+		Teams: []report.Team{
 			{Team: "pay", Admins: []string{"alice@snapp.cab", "nobody@snapp.cab"}},
 			{Team: "ops", Admins: []string{"bob@snapp.cab"}},
 		},
@@ -197,8 +198,8 @@ type reportFixture struct {
 }
 
 // reportRouting: pay is a group of its own; ops is in no group.
-var reportRouting = bestpractice.Routing{
-	Groups: [][]string{{"pay"}},
+var reportRouting = report.Routing{
+	Groups: []report.RecipientGroup{{Teams: []string{"pay"}}},
 	Others: []string{"tech-ems@snapp.cab"},
 	Cc:     []string{"cto@snapp.cab"},
 }
@@ -284,7 +285,7 @@ func TestReportBuildPostsPreview(t *testing.T) {
 	f := newReportFixture(t)
 	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	r := f.latest(t)
-	if r.Status != bestpractice.StatusPending || len(r.Findings) != 4 || len(r.Sendable()) != 3 {
+	if r.Status != report.StatusPending || len(r.Findings) != 4 || len(r.Sendable()) != 3 {
 		t.Fatalf("report = %+v", r)
 	}
 	var root, detail *sentPost
@@ -322,8 +323,8 @@ func TestReportSlotSkippedTellsTheAdminChannel(t *testing.T) {
 	if len(posts) != 1 {
 		t.Fatalf("posts = %+v", posts)
 	}
-	for _, want := range []string{"skipped", bestpractice.FormatTime(time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC), time.UTC),
-		bestpractice.FormatTime(time.Date(2026, 11, 28, 6, 0, 0, 0, time.UTC), time.UTC), "`report run bestpractice`"} {
+	for _, want := range []string{"skipped", report.FormatTime(time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC), time.UTC),
+		report.FormatTime(time.Date(2026, 11, 28, 6, 0, 0, 0, time.UTC), time.UTC), "`report run bestpractice`"} {
 		if !strings.Contains(posts[0].msg, want) {
 			t.Errorf("message missing %q:\n%s", want, posts[0].msg)
 		}
@@ -353,11 +354,11 @@ func TestReportApproveSendsPreviewedFindingsWithoutRecheck(t *testing.T) {
 		t.Fatalf("Collect called %d times, want 1 (no re-check on approve)", collects)
 	}
 	r := f.latest(t)
-	if r.Status != bestpractice.StatusSent || r.DecidedBy != "admin@snapp.cab" || r.Delivery == nil {
+	if r.Status != report.StatusSent || r.DecidedBy != "admin@snapp.cab" || r.Delivery == nil {
 		t.Fatalf("report = %+v", r)
 	}
 	d := r.Delivery
-	if !slices.Equal(d.Sent, []string{"pay", bestpractice.OthersName}) ||
+	if !slices.Equal(d.Sent, []string{"pay", report.OthersName}) ||
 		!slices.Equal(d.Rejected, []string{"nobody@snapp.cab"}) {
 		t.Errorf("delivery = %+v", d)
 	}
@@ -386,7 +387,7 @@ func TestReportRetriesAnEmailRefusedForNow(t *testing.T) {
 	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	f.mail.rateLimited = 2
 	f.say(t, "admin@snapp.cab", adminChannel, "report approve "+f.latest(t).ID)
-	if d := f.latest(t).Delivery; !slices.Equal(d.Sent, []string{"pay", bestpractice.OthersName}) || len(d.SendFailed) != 0 {
+	if d := f.latest(t).Delivery; !slices.Equal(d.Sent, []string{"pay", report.OthersName}) || len(d.SendFailed) != 0 {
 		t.Errorf("delivery = %+v, want both sent after the retries", d)
 	}
 	if f.mail.tries != 4 {
@@ -397,7 +398,7 @@ func TestReportRetriesAnEmailRefusedForNow(t *testing.T) {
 	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	f.mail.rateLimited = 1 + reportRetries
 	f.say(t, "admin@snapp.cab", adminChannel, "report approve "+f.latest(t).ID)
-	if d := f.latest(t).Delivery; !slices.Equal(d.Sent, []string{bestpractice.OthersName}) ||
+	if d := f.latest(t).Delivery; !slices.Equal(d.Sent, []string{report.OthersName}) ||
 		!slices.Equal(d.SendFailed, []string{"pay"}) {
 		t.Errorf("delivery = %+v, want pay given up after %d retries", d, reportRetries)
 	}
@@ -428,7 +429,7 @@ func TestReportResendSendsWhatFailed(t *testing.T) {
 		t.Errorf("resend reply = %q", got)
 	}
 	r := f.latest(t)
-	if r.Status != bestpractice.StatusSent || !slices.Equal(r.Delivery.Sent, []string{bestpractice.OthersName, "pay"}) ||
+	if r.Status != report.StatusSent || !slices.Equal(r.Delivery.Sent, []string{report.OthersName, "pay"}) ||
 		len(r.Delivery.SendFailed) != 0 {
 		t.Errorf("after resend: status %s, delivery %+v", r.Status, r.Delivery)
 	}
@@ -489,12 +490,12 @@ func TestReportEmailContent(t *testing.T) {
 // An email nobody is configured to receive is not sent, and the summary says so.
 func TestReportWithoutRecipientsIsNotSent(t *testing.T) {
 	f := newReportFixture(t)
-	f.svc.report.Routing = bestpractice.Routing{Groups: [][]string{{"pay"}}}
+	f.svc.report.Routing = report.Routing{Groups: []report.RecipientGroup{{Teams: []string{"pay"}}}}
 	f.say(t, "admin@snapp.cab", adminChannel, "report run bestpractice")
 	f.say(t, "admin@snapp.cab", adminChannel, "report approve "+f.latest(t).ID)
 
 	d := f.latest(t).Delivery
-	if !slices.Equal(d.Sent, []string{"pay"}) || !slices.Equal(d.Unrouted, []string{bestpractice.OthersName}) {
+	if !slices.Equal(d.Sent, []string{"pay"}) || !slices.Equal(d.Unrouted, []string{report.OthersName}) {
 		t.Errorf("delivery = %+v", d)
 	}
 	if len(f.mail.sent) != 1 {
